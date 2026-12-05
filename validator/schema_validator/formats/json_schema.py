@@ -59,7 +59,6 @@ def _join(keyword: str, base: str, value: str) -> str:
 
 def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
     """Steps 1 to 11 of spec 5.2."""
-    referenced: dict[str, str] = {}
     # Step 1
     try:
         schema = json.loads(schema_text)
@@ -133,7 +132,7 @@ def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
         errors.append(messages.JSON_NESTED_SCHEMA.format(paths=_paths(nested_schemas)))
         rule_errors = True
     if rule_errors:
-        # The references cannot be trusted, so stages D4 and D5 are skipped.
+        # Where a "$ref" points cannot be trusted, so the "$ref" checks are skipped.
         return FormatAnalysis(expected_name, None, errors)
 
     # Steps 8 and 9 (a top-level javaType needs no check)
@@ -143,32 +142,20 @@ def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
     except _BadUri as e:
         errors.append(messages.JSON_INVALID.format(err=shorten(f"the {e.keyword} '{e.value}' is not a valid URI", _ERR_LIMIT)))
         return FormatAnalysis(expected_name, None, errors)
-    refs = {target for _, _, target in targets if target not in ("", base)}
     # The registry rejects a "$ref" to this schema written with its own URL and a "#" under
     # draft-04 to 07 (and with no "$schema", which it reads as draft-07); under 2019-09 and
     # 2020-12 it reads one as a "#" ref, so its fragment gets the same pointer check.
     self_url_rejected = draft in _REF_SIBLINGS_IGNORED or "$schema" not in schema
+    external = []
     self_urls = []
     not_found = []
     differ = []
     root = _python_resolver(base or _ROOT_URI, schema)
-    documents: dict[str, tuple[_PythonReading, Any] | None] = {}
     for pointer, ref, target in targets:
         fragment = urldefrag(ref).fragment
         if target not in ("", base):
-            # Step 11, external: the Python client must find the fragment in the referenced schema,
-            # and where the registry's reading is pinned, both must reach the same place there. A
-            # fragment the registry cannot follow is left to the registry (stage D4 or a rejection).
-            if fragment and target not in documents:
-                documents[target] = _reference_resolver(target, referenced)
-            document = documents.get(target)
-            if document is not None:
-                reading, contents = document
-                in_python = _python_target(reading, "#" + fragment)
-                in_registry = _registry_target(contents, fragment)
-                if in_python is _MISSING or (in_registry is not _MISSING and in_registry is not _UNCHECKED
-                                             and in_registry is not in_python):
-                    differ.append(pointer)
+            # Another document: a schema cannot use another Schema.
+            external.append(pointer)
         elif self_url_rejected and "#" in ref and not ref.startswith("#"):
             self_urls.append(pointer)
         else:
@@ -180,6 +167,8 @@ def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
             in_python = _python_target(root, ref)
             if in_python is _MISSING or (in_registry is not _UNCHECKED and in_registry is not in_python):
                 differ.append(pointer)
+    if external:
+        errors.append(messages.JSON_REF_EXTERNAL.format(paths=_paths(external)))
     if self_urls:
         errors.append(messages.JSON_REF_SELF_URL.format(kw=id_keyword, paths=_paths(self_urls)))
     if not_found:
@@ -187,7 +176,7 @@ def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
     if differ:
         errors.append(messages.JSON_REF_CLIENTS_DIFFER.format(paths=_paths(differ)))
     warnings = [messages.JSON_FORMAT_NOT_CHECKED.format(paths=_paths(format_places))] if format_places and not errors else []
-    return FormatAnalysis(expected_name, refs, errors, warnings)
+    return FormatAnalysis(expected_name, set(), errors, warnings)
 
 
 # A "%" that is not followed by two upper-case hex digits: the registry's reading of it is not pinned.
@@ -256,19 +245,6 @@ def _python_resolver(uri: str, contents: Any) -> _PythonReading:
     except Exception:
         return registry.resolver(base_uri=uri), False
     return registry.resolver(base_uri=uri), True
-
-
-def _reference_resolver(target: str, referenced: dict[str, str]) -> tuple[_PythonReading, Any] | None:
-    """The resolver for the referenced text named `target`, with its parsed contents; None when it
-    is not there or is not JSON (stage D4 reports a missing reference)."""
-    text = referenced.get(target)
-    if text is None:
-        return None
-    try:
-        contents = json.loads(text)
-    except (ValueError, RecursionError):
-        return None
-    return _python_resolver(target, contents), contents
 
 
 def _python_target(reading: _PythonReading, ref: str) -> object:

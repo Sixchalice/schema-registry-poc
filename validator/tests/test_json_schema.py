@@ -151,8 +151,7 @@ def test_external_refs() -> None:
             }
         )
     )
-    assert result.external_refs == {"address.json", "https://x.io/money.json"}
-    assert result.errors == []
+    assert result.errors == [messages.JSON_REF_EXTERNAL.format(paths="'/properties/a/$ref', '/properties/b/$ref', '/properties/c/$ref'")]
 
 
 def test_ref_in_nested_positions() -> None:
@@ -165,8 +164,7 @@ def test_ref_in_nested_positions() -> None:
             definitions={"X": {"type": "object", "properties": {"y": {"$ref": "deep.json"}}}},
         )
     )
-    assert result.external_refs == {"item.json", "all.json", "deep.json"}
-    assert result.errors == []
+    assert result.errors == [messages.JSON_REF_EXTERNAL.format(paths="'/definitions/X/properties/y/$ref', '/properties/combo/allOf/0/$ref', '/properties/list/items/$ref'")]
 
 
 def test_property_named_ref() -> None:
@@ -191,8 +189,7 @@ def test_ref_inside_enum_or_default_ignored() -> None:
 def test_ref_under_dependencies_is_collected() -> None:
     # The keys of "dependencies" are property names, so "default" here is not the keyword.
     result = run(schema(dependencies={"default": {"$ref": "x.json"}}))
-    assert result.external_refs == {"x.json"}
-    assert result.errors == []
+    assert result.errors == [messages.JSON_REF_EXTERNAL.format(paths="'/dependencies/default/$ref'")]
 
 
 def test_non_string_ref_is_not_a_reference() -> None:
@@ -273,7 +270,7 @@ def test_empty_ref_is_internal() -> None:
 
 def test_property_named_like_data_keyword_is_walked() -> None:
     result = run(schema(properties={"default": {"$ref": "x.json"}, "enum": {"$ref": "y.json"}}))
-    assert result.external_refs == {"x.json", "y.json"}
+    assert result.errors == [messages.JSON_REF_EXTERNAL.format(paths="'/properties/default/$ref', '/properties/enum/$ref'")]
 
 
 def refs_of(d: Any) -> set[str] | None:
@@ -284,7 +281,7 @@ def test_relative_ref_under_id_resolves_to_absolute() -> None:
     # J2
     result = run(schema(**{"$id": "https://acme.example/schemas/order.json",
                            "properties": {"a": {"$ref": "address.json"}}}))
-    assert result.external_refs == {"https://acme.example/schemas/address.json"}
+    assert result.errors == [messages.JSON_REF_EXTERNAL.format(paths="'/properties/a/$ref'")]
 
 
 def test_ref_to_own_id_with_fragment_is_internal() -> None:
@@ -298,19 +295,20 @@ def test_ref_to_own_id_with_fragment_is_internal() -> None:
 def test_fragment_only_root_id_keeps_the_empty_base() -> None:
     result = run(schema(**{"$id": "#foo", "properties": {"a": {"$ref": "#/definitions/x"},
                                                          "b": {"$ref": "address.json"}}}))
-    assert result.external_refs == {"address.json"}
+    assert result.errors == [messages.JSON_REF_EXTERNAL.format(paths="'/properties/b/$ref'"),
+                             messages.JSON_REF_NOT_FOUND.format(paths="'/properties/a/$ref'")]
 
 
 def test_non_string_id_is_ignored() -> None:
     result = run(schema(**{"$id": 5, "properties": {"a": {"$ref": "a.json"}}}))
-    assert result.external_refs == {"a.json"}
+    assert messages.JSON_REF_EXTERNAL.format(paths="'/properties/a/$ref'") in result.errors
 
 
 def test_draft04_uses_id() -> None:
     result = run(schema(**{"$schema": "http://json-schema.org/draft-04/schema#",
                            "id": "https://x/dir/root.json", "$id": "https://ignored/",
                            "properties": {"a": {"$ref": "a.json"}}}))
-    assert result.external_refs == {"https://x/dir/a.json"}
+    assert result.errors == [messages.JSON_REF_EXTERNAL.format(paths="'/properties/a/$ref'")]
 
 
 def test_https_draft07_rejected() -> None:
@@ -476,9 +474,9 @@ def test_only_the_drafts_own_id_keyword_is_flagged() -> None:
 def test_rule_errors_skip_reference_checks() -> None:
     nested = run(schema(properties={"p": {"$id": "x/"}, "q": {"$ref": "other.json"}}))
     assert nested.external_refs is None
+    assert not any(e.startswith('A "$ref" points outside') for e in nested.errors)
     missing = run({"title": "a.B", "type": "object", "properties": {"q": {"$ref": "other.json"}}})
-    assert missing.errors == [messages.JSON_SCHEMA_MISSING]
-    assert missing.external_refs == {"other.json"}
+    assert missing.errors == [messages.JSON_SCHEMA_MISSING, messages.JSON_REF_EXTERNAL.format(paths="'/properties/q/$ref'")]
 
 
 def test_rules_with_an_unusable_schema_keyword_use_dollar_id() -> None:
@@ -491,7 +489,8 @@ def test_ref_under_id_and_absolute_ids() -> None:
     # A ref to the root's own document is internal, with or without a fragment; an absolute root resolves.
     result = run(schema(**{"$id": ROOT + "#", "properties": {"a": {"$ref": ROOT}, "b": {"$ref": "#/x"},
                                                            "c": {"$ref": "b.json#/y"}, "d": {"$ref": ""}}}))
-    assert result.external_refs == {"https://acme.example/b.json"}
+    assert result.errors == [messages.JSON_REF_EXTERNAL.format(paths="'/properties/c/$ref'"),
+                             messages.JSON_REF_NOT_FOUND.format(paths="'/properties/b/$ref'")]
 
 
 def test_example_data_is_not_walked() -> None:
@@ -717,10 +716,9 @@ def test_self_url_and_dangling_give_two_messages() -> None:
     ]
 
 
-def test_external_ref_is_not_checked_for_a_pointer() -> None:
+def test_external_ref_with_a_pointer_is_only_external() -> None:
     result = run(ref_schema("other.json#/nope"))
-    assert result.errors == []
-    assert result.external_refs == {"https://acme.example/other.json"}
+    assert result.errors == [messages.JSON_REF_EXTERNAL.format(paths="'/properties/a/$ref'")]
 
 
 # --- Pointer tokens resolve the way the registry does (audit 2 F9, review) ---------------
@@ -1001,3 +999,33 @@ def test_long_dependencies_list_is_refused() -> None:
 def test_dependencies_schema_object_is_not_affected() -> None:
     result = run(schema(dependencies={"a": {"required": ["b"]}, "c": ["d"] * 2}))
     assert not any("1,000 items" in e for e in result.errors)
+
+
+BASE = {"$schema": D7, "title": "com.acme.Order", "type": "object"}
+
+
+def test_external_ref_is_an_error() -> None:
+    result = run({**BASE, "properties": {"a": {"$ref": "address.json#/properties/city"}, "b": {"$ref": "other.json"}}})
+    assert result.errors == [messages.JSON_REF_EXTERNAL.format(paths="'/properties/a/$ref', '/properties/b/$ref'")]
+
+
+def test_ref_resolved_against_root_id_to_another_document_is_external() -> None:
+    result = run({**BASE, "$id": "https://acme.example/o.json", "properties": {"a": {"$ref": "address.json"}}})
+    assert result.errors == [messages.JSON_REF_EXTERNAL.format(paths="'/properties/a/$ref'")]
+
+
+def test_ref_to_own_id_without_fragment_is_internal() -> None:
+    result = run({**BASE, "$id": "https://acme.example/o.json",
+                  "properties": {"a": {"$ref": "https://acme.example/o.json"}}})
+    assert result.errors == []
+
+
+def test_external_ref_inside_unknown_keyword_is_an_error() -> None:
+    result = run({**BASE, "x-doc": {"$ref": "elsewhere.json"}})
+    assert result.errors == [messages.JSON_REF_EXTERNAL.format(paths="'/x-doc/$ref'")]
+
+
+def test_nested_id_message_has_no_reference_advice() -> None:
+    result = run({**BASE, "properties": {"a": {"$id": "a.json", "type": "string"}}})
+    assert messages.JSON_NESTED_ID.format(kw="$id", paths="'/properties/a'") in result.errors
+    assert "referenced" not in messages.JSON_NESTED_ID
