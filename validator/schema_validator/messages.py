@@ -52,9 +52,9 @@ LEVEL_WARNING = (
 
 # Avro (5.1)
 AVRO_TOP_LEVEL = "The top level of an Avro schema must be a single record, enum or fixed."
-AVRO_NOT_A_MESSAGE = (
-    "This Schema is an Avro {kind}. A producer cannot send it as a message, because under RecordNameStrategy "
-    "a message must be a record. Use it as a reference from a record Schema."
+AVRO_NOT_A_RECORD = (
+    "This Schema is an Avro {kind}. Under RecordNameStrategy a message must be a record, "
+    "and a Schema cannot be used from another one. Make the top level a record."
 )
 AVRO_NAMESPACE = "Avro schema needs a namespace, for example \"namespace\": \"com.team.domain\"."
 AVRO_NESTED_NAMESPACE = (
@@ -68,9 +68,9 @@ AVRO_NAME_CHARS = (
     "'{name}' is not a valid Avro name. Each part between dots must start with a letter (A-Z, a-z) "
     "or an underscore and contain only letters, digits and underscores."
 )
-AVRO_NESTED_IN_REFERENCE = (
-    "Type '{name}' is defined inside the Schema '{schema}'. A type nested in another Schema "
-    "cannot be used here. Move it to its own Schema and reference that."
+AVRO_UNDEFINED_TYPE = (
+    "Type '{name}' is not defined in this schema. A schema cannot use a type from another Schema: "
+    "define it in this schema, before its first use."
 )
 AVRO_INVALID = "Invalid Avro schema: {err}"
 AVRO_ENUM_NO_SYMBOLS = (

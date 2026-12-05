@@ -31,7 +31,6 @@ _NAME_PARTS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 
 def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
     """Steps 1 to 9 of spec 5.1."""
-    referenced: dict[str, str] = {}
     # Step 1
     try:
         schema = json.loads(schema_text)
@@ -48,6 +47,9 @@ def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
 
     errors: list[str] = []
     expected_name: str | None = None
+    # Under RecordNameStrategy a message is a record; an enum or fixed was useful only as a reference.
+    if schema["type"] != "record":
+        errors.append(messages.AVRO_NOT_A_RECORD.format(kind=schema["type"]))
 
     # Steps 3 to 5. A name that is not a string is left to fastavro (step 7).
     name = schema.get("name")
@@ -60,15 +62,17 @@ def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
         else:
             expected_name = full_name
 
-    # Step 6
-    defined, used, nested_errors = _names(schema, submitted=True)
+    # Step 6. A used name the text does not define comes from another Schema, which cannot be used.
+    # An unqualified name resolves against the enclosing namespace only: fastavro has no
+    # null-namespace fallback, so a schema relying on it does not parse in Python clients.
+    defined, used, nested_errors = _names(schema)
     errors.extend(nested_errors)
-    external_refs, unresolved, nested_in_reference = _external_refs(defined, used, referenced)
-    errors.extend(nested_in_reference)
+    unresolved = used - defined
+    errors.extend(messages.AVRO_UNDEFINED_TYPE.format(name=name) for name in sorted(unresolved))
 
     # Step 7. With a nested-namespace error the walk and fastavro name that type
     # differently, so fastavro not finding a defined name is already explained.
-    error, parsed, named = _parse_error(schema, referenced, defined, unresolved, explained=bool(nested_errors))
+    error, parsed, named = _parse_error(schema, defined, unresolved, explained=bool(nested_errors))
     if error is not None:
         errors.append(messages.AVRO_INVALID.format(err=shorten(json_values(error), _ERR_LIMIT)))
     elif not isinstance(name, str):
@@ -86,10 +90,7 @@ def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
             and not named[name].get("symbols")
         )
 
-    warnings: list[str] = []
-    if not errors and schema["type"] != "record":
-        warnings.append(messages.AVRO_NOT_A_MESSAGE.format(kind=schema["type"]))
-    return FormatAnalysis(expected_name, external_refs, errors, warnings)
+    return FormatAnalysis(expected_name, set(), errors)
 
 
 def _own_namespace(named_type: dict[str, Any], enclosing: str | None) -> str | None:
@@ -106,63 +107,13 @@ def _full_name(name: str, namespace: str | None) -> str:
     return f"{namespace}.{name}"
 
 
-def _external_refs(
-    defined: set[str], used: set[str], referenced: dict[str, str]
-) -> tuple[set[str], set[str], list[str]]:
-    """The reference names the text needs, the used names nothing defines, and one
-    error for every used name that is nested inside a referenced schema.
-
-    A used name the text does not define itself is external. An unqualified name
-    resolves against the enclosing namespace only: fastavro has no null-namespace
-    fallback, so a schema relying on it does not parse in Python clients. A name
-    defined inside a referenced schema (an enum nested in a referenced record) is an
-    error: the registry resolves it, but neither the Python nor the Java serializer
-    can produce with such a schema. It still counts as a use of that reference, so D4 and D5 add nothing.
-    """
-    top_level, nested = _reference_names(referenced)
-    refs: set[str] = set()
-    unresolved: set[str] = set()
-    errors: list[str] = []
-    for name in sorted(used - defined):
-        if name in top_level:
-            refs.add(name)
-        elif name in nested:
-            key, owner = nested[name]
-            refs.add(key)
-            errors.append(messages.AVRO_NESTED_IN_REFERENCE.format(name=name, schema=owner))
-        else:
-            refs.add(name)
-            unresolved.add(name)
-    return refs, unresolved, errors
-
-
-def _reference_names(referenced: dict[str, str]) -> tuple[set[str], dict[str, tuple[str, str]]]:
-    """The referenced texts' own (top-level) full names, and every other name they
-    define mapped to the first text that defines it: (its key, its own name or else its key)."""
-    top_level: set[str] = set()
-    nested: dict[str, tuple[str, str]] = {}
-    for key, text in referenced.items():
-        try:
-            root = json.loads(text)
-        except (TypeError, ValueError, RecursionError):
-            continue  # not this schema's error (see _parse_error)
-        defined, _, _ = _names(root)
-        own: str | None = None
-        if isinstance(root, dict) and isinstance(root.get("name"), str):
-            own = _full_name(root["name"], _own_namespace(root, None))
-            top_level.add(own)
-        for name in defined - {own}:
-            nested.setdefault(name, (key, own or key))
-    return top_level, nested
-
-
 def _well_formed(full_name: str) -> bool:
     """A full name with a namespace and no empty dotted part (not "Order", ".Order", "com..Order")."""
     parts = full_name.split(".")
     return len(parts) > 1 and all(parts)
 
 
-def _names(schema: Any, submitted: bool = False) -> tuple[set[str], set[str], list[str]]:
+def _names(schema: Any) -> tuple[set[str], set[str], list[str]]:
     """The full names a text defines, the full names it uses in type positions, and
     one error (in document order) for every nested named type that ends up without a
     usable namespace although the type enclosing it has one."""
@@ -196,20 +147,17 @@ def _names(schema: Any, submitted: bool = False) -> tuple[set[str], set[str], li
                         if "." in name:
                             if not _well_formed(name):
                                 nested_errors.append(messages.AVRO_NESTED_NAME.format(name=name))
-                            elif submitted and not _NAME_PARTS.fullmatch(name):
+                            elif not _NAME_PARTS.fullmatch(name):
                                 nested_errors.append(messages.AVRO_NAME_CHARS.format(name=name))
                         elif namespace and (not _well_formed(full) or (own is not None or "namespace" in node)
                                             and not isinstance(own, str)):
                             # "", a malformed namespace, or one that is not a string: Java Avro
                             # inherits the enclosing namespace for null, fastavro uses none.
                             nested_errors.append(messages.AVRO_NESTED_NAMESPACE.format(name=name))
-                            # In the submitted schema only (the error is reported there): the
-                            # name it gets once the entry is removed, so that a bare use of
-                            # it is local and D4 does not repeat this error in other words.
-                            # A referenced text defines exactly what it says.
-                            if submitted:
-                                defined.add(f"{namespace}.{name}")
-                        elif submitted and not _NAME_PARTS.fullmatch(full):
+                            # The name it gets once the entry is removed, so that a bare use of it
+                            # is local and the undefined-type error does not repeat this one.
+                            defined.add(f"{namespace}.{name}")
+                        elif not _NAME_PARTS.fullmatch(full):
                             nested_errors.append(messages.AVRO_NAME_CHARS.format(name=full))
                 fields = node.get("fields") if kind in ("record", "error") else None
                 if isinstance(fields, list):
@@ -228,29 +176,22 @@ def _names(schema: Any, submitted: bool = False) -> tuple[set[str], set[str], li
 
 
 def _parse_error(
-    schema: dict[str, Any], referenced: dict[str, str], defined: set[str], unresolved: set[str],
-    explained: bool = False,
+    schema: dict[str, Any], defined: set[str], unresolved: set[str], explained: bool = False,
 ) -> tuple[str | None, dict[str, Any] | None, dict[str, Any]]:
-    """fastavro's error for the schema, parsed after its references (None if there is none
-    to report), fastavro's parsed schema (None if it did not parse) and the named types.
+    """fastavro's error for the schema (None if there is none to report), fastavro's parsed
+    schema (None if it did not parse) and the named types.
 
     `defined` are the names the text defines and `unresolved` the used names the walk
     found no definition for. fastavro stops at the first unknown type, so after one the
-    rest of the schema is not checked: it is let through only when stage D reports it,
-    which it does not when a reference row carries the name (D4 matches rows by name).
+    rest of the schema is not checked: it is let through only because the undefined-type
+    error already rejects the schema.
     """
     named: dict[str, Any] = {}
-    for text in referenced.values():
-        try:
-            fastavro.parse_schema(json.loads(text), named_schemas=named)
-        except Exception:
-            # A reference fastavro cannot parse is not this schema's error.
-            pass
     try:
         parsed = fastavro.parse_schema(schema, named_schemas=named)
     except UnknownType as e:
         # Caught first: it is not a SchemaParseException.
-        return _unknown_type_error(e, defined, unresolved, referenced, explained), None, named
+        return _unknown_type_error(e, defined, unresolved, explained), None, named
     except KeyError as e:
         # A type without a required entry: {"type": "array"} has no "items".
         error = f"a type is missing its {e.args[0]!r} entry" if e.args else "a type is missing an entry"
@@ -264,21 +205,17 @@ def _parse_error(
 
 
 def _unknown_type_error(
-    e: UnknownType, defined: set[str], unresolved: set[str], referenced: dict[str, str], explained: bool
+    e: UnknownType, defined: set[str], unresolved: set[str], explained: bool
 ) -> str | None:
     """The error for fastavro's UnknownType, or None when another step explains it."""
     name = e.name
     while isinstance(name, dict):  # fastavro gives {"type": "X"} for a wrapped name
         name = name.get("type")
-    missing = isinstance(name, str) and name in unresolved and name not in referenced
-    if isinstance(e.name, dict) and isinstance(name, str) and not missing:
+    if isinstance(name, str) and name in unresolved:
+        return None  # The undefined-type error (step 6) explains it.
+    if isinstance(e.name, dict) and isinstance(name, str):
         # The registry resolves a wrapped name; fastavro (Python clients) does not.
         return f"write the type '{name}' as a plain string, not as {{\"type\": \"{name}\"}}"
-    if isinstance(name, str) and name in unresolved:
-        if name not in referenced:
-            return None  # A missing reference; stage D (D4) explains it.
-        # A row carries this name, so D4 stays silent, but its text does not define it.
-        return f"type '{name}' is not defined by the reference selected for it"
     if isinstance(name, str) and name in defined:
         if explained:
             return None

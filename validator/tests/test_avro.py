@@ -82,20 +82,18 @@ def test_top_level_union() -> None:
 def test_top_level_enum() -> None:
     result = run({"type": "enum", "name": "Color", "namespace": "a.b", "symbols": ["RED"]})
     assert result.expected_name == "a.b.Color"
-    assert result.errors == []
-    assert result.external_refs == set()
+    assert result.errors == [messages.AVRO_NOT_A_RECORD.format(kind="enum")]
 
 
 def test_top_level_fixed() -> None:
     result = run({"type": "fixed", "name": "Id", "namespace": "a.b", "size": 16})
     assert result.expected_name == "a.b.Id"
-    assert result.errors == []
-    assert result.external_refs == set()
+    assert result.errors == [messages.AVRO_NOT_A_RECORD.format(kind="fixed")]
 
 
 def test_top_level_enum_needs_namespace() -> None:
     result = run({"type": "enum", "name": "Color", "symbols": ["RED"]})
-    assert result.errors == NAMESPACE
+    assert result.errors == [messages.AVRO_NOT_A_RECORD.format(kind="enum"), *NAMESPACE]
 
 
 def test_top_level_type_that_is_not_a_string() -> None:
@@ -122,12 +120,11 @@ def test_no_namespace() -> None:
     assert result.external_refs == set()
 
 
-def test_no_namespace_still_computes_refs_and_validates() -> None:
+def test_no_namespace_still_finds_undefined_types_and_validates() -> None:
     result = run(rec("Order", [field("a", "string", default=5), field("b", "com.other.Address")]))
-    assert result.external_refs == {"com.other.Address"}
-    assert result.errors[0] == NAMESPACE[0]
-    assert len(result.errors) == 2
-    assert result.errors[1].startswith("Invalid Avro schema: ")
+    assert result.errors[:2] == [NAMESPACE[0], messages.AVRO_UNDEFINED_TYPE.format(name="com.other.Address")]
+    assert len(result.errors) == 3
+    assert result.errors[2].startswith("Invalid Avro schema: ")
 
 
 def test_empty_namespace_is_no_namespace() -> None:
@@ -182,12 +179,12 @@ def test_nested_record_is_not_external() -> None:
 
 def test_external_qualified() -> None:
     result = run(rec("Order", [field("addr", "com.other.Address")], namespace="com.acme"))
-    assert result.external_refs == {"com.other.Address"}
+    assert result.errors == [messages.AVRO_UNDEFINED_TYPE.format(name="com.other.Address")]
 
 
 def test_external_unqualified_takes_namespace() -> None:
     result = run(rec("Order", [field("addr", "Address")], namespace="com.acme"))
-    assert result.external_refs == {"com.acme.Address"}
+    assert result.errors == [messages.AVRO_UNDEFINED_TYPE.format(name="com.acme.Address")]
 
 
 def test_self_reference() -> None:
@@ -223,7 +220,7 @@ def test_refs_in_array_map_union() -> None:
             namespace="com.acme",
         )
     )
-    assert result.external_refs == {"a.X", "a.Y", "a.Z"}
+    assert result.errors == [messages.AVRO_UNDEFINED_TYPE.format(name=n) for n in ("a.X", "a.Y", "a.Z")]
 
 
 def nested_ns(name: str) -> str:
@@ -252,8 +249,7 @@ def test_qualified_use_is_not_the_null_namespace_type() -> None:
             namespace="com.acme",
         )
     )
-    assert result.external_refs == {"other.Inner"}
-    assert result.errors == [nested_ns("Inner")]
+    assert result.errors == [nested_ns("Inner"), messages.AVRO_UNDEFINED_TYPE.format(name="other.Inner")]
 
 
 @pytest.mark.parametrize(
@@ -373,12 +369,12 @@ def test_nested_namespace() -> None:
             namespace="com.acme",
         )
     )
-    assert result.external_refs == {"other.Thing"}
+    assert result.errors == [messages.AVRO_UNDEFINED_TYPE.format(name="other.Thing")]
 
 
 def test_type_object_with_name() -> None:
     result = run(rec("Order", [field("addr", {"type": "com.other.Address"})], namespace="com.acme"))
-    assert result.external_refs == {"com.other.Address"}
+    assert result.errors == [messages.AVRO_UNDEFINED_TYPE.format(name="com.other.Address")]
 
 
 def test_defaults_are_not_type_names() -> None:
@@ -502,10 +498,11 @@ def test_second_use_of_a_named_type_is_checked_by_its_definition() -> None:
 
 
 def test_defaults_are_not_checked_when_fastavro_stopped_early() -> None:
-    # A missing reference: fastavro stops at it, D4 reports it, and nothing is parsed to walk.
+    # An undefined type: fastavro stops at it, step 6 reports it, and nothing is parsed to walk.
     schema = {"type": "record", "name": "R", "namespace": "t",
               "fields": [{"name": "a", "type": "t.Address"}, {"name": "u", "type": ["null", "string"], "default": "x"}]}
-    assert analyse(json.dumps(schema), ValidatorConfig()).errors == []
+    assert analyse(json.dumps(schema), ValidatorConfig()).errors == [
+        messages.AVRO_UNDEFINED_TYPE.format(name="t.Address")]
 
 
 def _record(type_: Any, **default: Any) -> dict[str, Any]:
@@ -538,17 +535,6 @@ def test_default_check_on_shapes_fastavro_does_not_produce(parsed: Any, named: A
     assert default_errors(parsed, named) == expected
 
 
-def test_missing_reference_not_reported_here() -> None:
-    result = run(rec("Order", [field("addr", "com.acme.Address")], namespace="com.acme"))
-    assert result.errors == []
-    assert result.external_refs == {"com.acme.Address"}
-
-
-def test_nested_name_without_its_reference_is_external() -> None:
-    result = run(rec("Customer", [field("country", "com.acme.Country")], namespace="com.acme"))
-    assert result.external_refs == {"com.acme.Country"}
-
-
 def test_field_without_type() -> None:
     result = run(rec("Order", [{"name": "a"}], namespace="com.acme"))
     assert len(result.errors) == 1
@@ -574,8 +560,9 @@ def test_name_not_a_string() -> None:
 )
 def test_type_object_with_non_string_type(type_: Any) -> None:
     result = run(rec("Order", [field("x", type_)], namespace="com.acme"))
-    assert len(result.errors) == 1
-    assert result.errors[0].startswith("Invalid Avro schema: ")
+    invalid = [e for e in result.errors if e.startswith("Invalid Avro schema: ")]
+    assert len(invalid) == 1
+    assert all(e == invalid[0] or e.startswith("Type '") for e in result.errors)
 
 
 @pytest.mark.parametrize("value", [5, True, None, ["a"], {"a": 1}], ids=repr)
@@ -632,7 +619,10 @@ def test_name_that_fastavro_lets_through_is_invalid(name: Any) -> None:
     result = run(
         {"type": "record", "name": name, "namespace": "com.acme", "fields": [field("a", "com.acme.Address")]},
     )
-    assert result == FormatAnalysis(None, {"com.acme.Address"}, ['Invalid Avro schema: the record "name" must be a string'])
+    assert result == FormatAnalysis(None, set(), [
+        messages.AVRO_UNDEFINED_TYPE.format(name="com.acme.Address"),
+        'Invalid Avro schema: the record "name" must be a string',
+    ])
 
 
 @pytest.mark.parametrize("type_, entry", [({"type": "array"}, "items"), ({"type": "map"}, "values")])
@@ -644,30 +634,16 @@ def test_array_without_items_and_map_without_values(type_: dict[str, Any], entry
     assert result.errors == [f"Invalid Avro schema: a type is missing its '{entry}' entry"]
 
 
-def test_enum_and_fixed_warn() -> None:
-    enum = run({"type": "enum", "name": "Color", "namespace": "t", "symbols": ["RED"]})
-    assert enum.errors == []
-    assert enum.warnings == [messages.AVRO_NOT_A_MESSAGE.format(kind="enum")]
-    fixed = run({"type": "fixed", "name": "Md5", "namespace": "t", "size": 2})
-    assert fixed.errors == []
-    assert fixed.warnings == [messages.AVRO_NOT_A_MESSAGE.format(kind="fixed")]
-
-
 def test_record_has_no_kind_warning() -> None:
     result = run(rec("Order", [field("id", "string")], namespace="t"))
     assert result.errors == []
     assert result.warnings == []
 
 
-def test_no_kind_warning_with_errors() -> None:
-    result = run({"type": "enum", "name": "Color", "symbols": ["RED"]})
-    assert result.errors == NAMESPACE
-    assert result.warnings == []
-
-
 def test_type_object_as_type_is_wrong_kind() -> None:
     result = run(rec("t.R", [field("a", {"type": {"type": "Nope"}})]))
-    assert result.errors == [messages.AVRO_INVALID.format(err=messages.AVRO_WRONG_KIND)]
+    assert result.errors == [messages.AVRO_UNDEFINED_TYPE.format(name="t.Nope"),
+                             messages.AVRO_INVALID.format(err=messages.AVRO_WRONG_KIND)]
 
 
 def test_long_default_is_shortened() -> None:
@@ -712,7 +688,7 @@ def test_nested_error_fields_are_walked() -> None:
         return run(rec("Reply", [field("e", nested)], namespace="t"))
 
     result = twin("error")
-    assert result.external_refs == {"t.Missing"}
+    assert result.errors == [messages.AVRO_UNDEFINED_TYPE.format(name="t.Missing")]
     assert result == twin("record")
 
 
@@ -803,7 +779,8 @@ def test_enum_without_symbols_is_an_error() -> None:
 
 def test_top_level_enum_without_symbols_is_an_error() -> None:
     result = run({"type": "enum", "name": "E", "namespace": "com.acme", "symbols": []})
-    assert result.errors == [messages.AVRO_ENUM_NO_SYMBOLS.format(name="com.acme.E")]
+    assert result.errors == [messages.AVRO_NOT_A_RECORD.format(kind="enum"),
+                             messages.AVRO_ENUM_NO_SYMBOLS.format(name="com.acme.E")]
     assert result.warnings == []
 
 
@@ -817,3 +794,32 @@ def test_enums_without_symbols_are_listed_by_name() -> None:
     ]
 
 
+
+
+def test_type_from_another_schema_is_an_error() -> None:
+    result = run(rec("Customer", [field("address", "com.acme.Address")], namespace="com.acme"))
+    assert result.errors == [messages.AVRO_UNDEFINED_TYPE.format(name="com.acme.Address")]
+    assert result.expected_name == "com.acme.Customer"
+
+
+def test_undefined_types_are_listed_sorted() -> None:
+    result = run(rec("Order", [field("b", "com.x.B"), field("a", "com.x.A")], namespace="com.acme"))
+    assert result.errors == [messages.AVRO_UNDEFINED_TYPE.format(name=n) for n in ("com.x.A", "com.x.B")]
+
+
+def test_misspelled_primitive_is_an_undefined_type() -> None:
+    result = run(rec("Order", [field("id", "strng")], namespace="com.acme"))
+    assert result.errors == [messages.AVRO_UNDEFINED_TYPE.format(name="com.acme.strng")]
+
+
+def test_wrapped_undefined_name_is_reported_once() -> None:
+    result = run(rec("Order", [field("a", {"type": "com.x.A"})], namespace="com.acme"))
+    assert result.errors == [messages.AVRO_UNDEFINED_TYPE.format(name="com.x.A")]
+
+
+@pytest.mark.parametrize("kind, extra", [("enum", {"symbols": ["A"]}), ("fixed", {"size": 4})])
+def test_top_level_enum_or_fixed_is_an_error(kind: str, extra: dict[str, Any]) -> None:
+    result = run({"type": kind, "name": "Color", "namespace": "com.acme", **extra})
+    assert result.errors == [messages.AVRO_NOT_A_RECORD.format(kind=kind)]
+    assert result.expected_name == "com.acme.Color"
+    assert result.warnings == []
