@@ -7,7 +7,7 @@ sorts every case into one of:
     agree-pass       validate passed, registration succeeded
     agree-reject     validate failed, registration failed
     own-rule         validate failed on a rule the registry does not have (namespace,
-                     name, title, references...), registration succeeded. Expected.
+                     name, title, no outside types...), registration succeeded. Expected.
     stage-e-only     validate failed only in stage E, yet registration succeeded. A bug.
     local-stricter   validate failed in a local parser (fastavro, jsonschema, protoc),
                      registration succeeded. Look at each: a known difference or a bug.
@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import argparse
 import copy
-import dataclasses
 import json
 import random
 import sys
@@ -39,13 +38,11 @@ import requests
 
 from schema_validator import (
     HttpSchemaRegistryClient,
-    ReferenceInput,
     ValidationRequest,
     ValidatorConfig,
     validate,
 )
 from schema_validator.formats import ANALYSERS
-from schema_validator.models import proto_import_path
 
 _HEADERS = {"Content-Type": "application/vnd.schemaregistry.v1+json"}
 
@@ -54,13 +51,12 @@ _LOCAL_PARSER = ("Invalid Avro schema: ", "Invalid JSON schema: ", "Invalid Prot
                  "Schema is not valid JSON: ")
 _STAGE_E = ("Schema Registry rejected the schema", "Not ", "Could not reach", "The validator is not allowed")
 _INTERNAL = "Internal validator error: "
-_MISMATCH = "The name must match the schema. It should be '"
 
 
-# --- Seeds. NS is replaced by the case's namespace, ADDR by the registered Address's. ---
+# --- Seeds. NS is replaced by the case's namespace. ---
 
-AVRO_SEEDS: list[tuple[dict[str, Any], bool]] = [
-    ({"type": "record", "name": "Order", "namespace": "NS", "fields": [
+AVRO_SEEDS: list[dict[str, Any]] = [
+    {"type": "record", "name": "Order", "namespace": "NS", "fields": [
         {"name": "id", "type": "string"},
         {"name": "qty", "type": "int", "default": 1},
         {"name": "note", "type": ["null", "string"], "default": None},
@@ -74,16 +70,11 @@ AVRO_SEEDS: list[tuple[dict[str, Any], bool]] = [
         {"name": "line", "type": {"type": "record", "name": "Line", "fields": [
             {"name": "sku", "type": "string"}, {"name": "status", "type": "NS.Status"}]}},
         {"name": "parent", "type": ["null", "Order"], "default": None},
-    ]}, False),
-    ({"type": "record", "name": "Customer", "namespace": "NS", "fields": [
-        {"name": "id", "type": "string"},
-        {"name": "address", "type": "ADDR.Address"},
-        {"name": "others", "type": {"type": "array", "items": "ADDR.Address"}},
-    ]}, True),
+    ]},
 ]
 
-JSON_SEEDS: list[tuple[dict[str, Any], bool]] = [
-    ({"$schema": "http://json-schema.org/draft-07/schema#", "title": "NS.Order", "type": "object",
+JSON_SEEDS: list[dict[str, Any]] = [
+    {"$schema": "http://json-schema.org/draft-07/schema#", "title": "NS.Order", "type": "object",
       "properties": {
           "id": {"type": "string", "minLength": 1},
           "qty": {"type": "integer", "minimum": 0},
@@ -95,15 +86,10 @@ JSON_SEEDS: list[tuple[dict[str, Any], bool]] = [
       },
       "required": ["id"], "additionalProperties": False,
       "definitions": {"line": {"type": "object", "properties": {"sku": {"type": "string", "pattern": "^[A-Z]+$"}}}}},
-     False),
-    ({"$schema": "https://json-schema.org/draft/2020-12/schema", "title": "NS.Customer", "type": "object",
-      "properties": {"id": {"type": "string"}, "address": {"$ref": "address.json"},
-                     "city": {"$ref": "address.json#/properties/city"}}},
-     True),
 ]
 
-PROTO_SEEDS: list[tuple[str, bool]] = [
-    ('''syntax = "proto3";
+PROTO_SEEDS: list[str] = [
+    '''syntax = "proto3";
 package NS;
 import "google/protobuf/timestamp.proto";
 option java_package = "org.example.gen";
@@ -121,38 +107,8 @@ message Order {
   message Line { string sku = 1; Status status = 2; }
   reserved 20, 30 to 40;
 }
-''', False),
-    ('''syntax = "proto3";
-package NS;
-import "ADDRPATH";
-message Customer {
-  string id = 1;
-  ADDR.Address address = 2;
-  repeated ADDR.Address others = 3;
-}
-''', True),
+''',
 ]
-
-ADDRESS = {
-    "AVRO": json.dumps({"type": "record", "name": "Address", "namespace": "ADDR", "fields": [
-        {"name": "city", "type": "string"},
-        {"name": "country", "type": {"type": "enum", "name": "Country", "symbols": ["NL", "US"]}}]}),
-    "JSON": json.dumps({"$schema": "http://json-schema.org/draft-07/schema#", "title": "ADDR.Address",
-                        "type": "object", "properties": {"city": {"type": "string"}}}),
-    "PROTOBUF": 'syntax = "proto3";\npackage ADDR;\nmessage Address { string city = 1; }\n',
-}
-
-# A compatible second version of each Address (a field with a default, an annotation, a new field),
-# so that rows can select version 1 or 2.
-ADDRESS_V2 = {
-    "AVRO": json.dumps({"type": "record", "name": "Address", "namespace": "ADDR", "fields": [
-        {"name": "city", "type": "string"},
-        {"name": "country", "type": {"type": "enum", "name": "Country", "symbols": ["NL", "US"]}},
-        {"name": "zip", "type": "string", "default": ""}]}),
-    "JSON": json.dumps({"$schema": "http://json-schema.org/draft-07/schema#", "title": "ADDR.Address",
-                        "description": "version 2", "type": "object", "properties": {"city": {"type": "string"}}}),
-    "PROTOBUF": 'syntax = "proto3";\npackage ADDR;\nmessage Address { string city = 1; string zip = 2; }\n',
-}
 
 # --- Mutations of a JSON tree (Avro and JSON Schema) ------------------------------------
 
@@ -236,7 +192,7 @@ def mutate_tree(root: Any, schema_type: str, rng: random.Random) -> Any:
         typed = [p for p in paths if p and p[-1] == "type" and isinstance(_get(root, p), str)]
         if typed:
             pool = {"AVRO": ["string", "int", "long", "double", "boolean", "bytes", "null", "float", "Status", "Line",
-                             "Md5", "Order", "NS.Line", "ADDR.Address", "Address", "Country", "record", "enum",
+                             "Md5", "Order", "NS.Line", "other.Address", "Address", "Country", "record", "enum",
                              "fixed", "array", "map"],
                     "JSON": ["string", "integer", "number", "boolean", "object", "array", "null"]}[schema_type]
             root = _set(root, rng.choice(typed), rng.choice(pool))
@@ -250,7 +206,7 @@ _PROTO_REPLACE = [("string", "strin"), ("= 1;", "= 0;"), ("= 2;", "= 1;"), ("pro
                   ("map<string, int64>", "map<float, int64>"), ("Status status", "Nope status"), (";", "", ),
                   ("message Order", "message order"), ("package NS;", ""), ("package NS;", "package NS.sub;"),
                   ("google.protobuf.Timestamp", ".google.protobuf.Timestamp"), ("Order", "Ord-er"),
-                  ('import "google/protobuf/timestamp.proto";', ""), ("ADDR.Address", "Address"),
+                  ('import "google/protobuf/timestamp.proto";', ""), 
                   ("timestamp.proto", "duration.proto"), ("reserved 20", "reserved 1"), ("{", "{ {")]
 _PROTO_ADD = ['import "google/type/date.proto";', 'import "nope/missing.proto";', 'import public "google/protobuf/any.proto";',
               'import "confluent/meta.proto";', 'import "../x.proto";', "message Second { string a = 1; }",
@@ -284,40 +240,27 @@ def mutate_proto(text: str, rng: random.Random) -> str:
 
 # --- One case ----------------------------------------------------------------------------
 
-def _place(text: str, ns: str, addr: str) -> str:
-    return text.replace("ADDRPATH", proto_import_path(f"{addr}.Address")).replace("ADDR", addr).replace("NS", ns)
+def _place(text: str, ns: str) -> str:
+    return text.replace("NS", ns)
 
 
-def build_case(schema_type: str, ns: str, addr: str, rng: random.Random, version: int = 1) -> tuple[str, list[ReferenceInput]]:
-    """A schema text and the reference rows a user would select for the unmutated seed."""
+def build_case(schema_type: str, ns: str, rng: random.Random) -> str:
+    """A schema text: a seed with zero to three random mutations."""
     mutations = rng.choice([0, 1, 1, 1, 2, 2, 3])
     if schema_type == "PROTOBUF":
-        text, uses_address = rng.choice(PROTO_SEEDS)
+        text = rng.choice(PROTO_SEEDS)
         for _ in range(mutations):
             text = mutate_proto(text, rng)
     else:
-        tree, uses_address = rng.choice(AVRO_SEEDS if schema_type == "AVRO" else JSON_SEEDS)
+        tree = rng.choice(AVRO_SEEDS if schema_type == "AVRO" else JSON_SEEDS)
         for _ in range(mutations):
             tree = mutate_tree(tree, schema_type, rng)
         text = json.dumps(tree)
-    rows = []
-    # Now and then the row is left out, or selected although the seed does not use it.
-    if uses_address != (rng.random() < 0.1):
-        address = f"{addr}.Address"
-        text_for_row = {"JSON": "address.json", "AVRO": address}.get(schema_type)
-        rows = [ReferenceInput(address, text_for_row, version)]
-    return _place(text, ns, addr), rows
+    return _place(text, ns)
 
 
-def register(sr_url: str, subject: str, text: str, schema_type: str, rows: list[ReferenceInput]) -> tuple[int, str]:
-    references = []
-    for row in rows:
-        name = {"AVRO": row.schema_name, "PROTOBUF": proto_import_path(row.schema_name)}.get(schema_type) \
-            or row.ref_string
-        references.append({"name": name, "subject": row.schema_name, "version": row.version})
+def register(sr_url: str, subject: str, text: str, schema_type: str) -> tuple[int, str]:
     body: dict[str, Any] = {"schema": text, "schemaType": schema_type}
-    if references:
-        body["references"] = references
     response = requests.post(f"{sr_url}/subjects/{urllib.parse.quote(subject, safe='')}/versions",
                              headers=_HEADERS, data=json.dumps(body), timeout=30)
     return response.status_code, response.text
@@ -355,37 +298,23 @@ def main() -> int:
 
     for schema_type in ("AVRO", "JSON", "PROTOBUF"):
         rng = random.Random(f"{args.seed}-{schema_type}")
-        addr = f"{run_id}.shared{schema_type.lower()}"
-        status, body = register(sr_url, f"{addr}.Address", ADDRESS[schema_type].replace("ADDR", addr), schema_type, [])
-        if status != 200:
-            print(f"could not register the shared Address ({status}): {body}", file=sys.stderr)
-            return 2
-        status, body = register(sr_url, f"{addr}.Address", ADDRESS_V2[schema_type].replace("ADDR", addr), schema_type, [])
-        if status != 200:
-            print(f"could not register the second Address version ({status}): {body}", file=sys.stderr)
-            return 2
         for i in range(args.cases):
             ns = f"{run_id}.c{i}"
-            text, rows = build_case(schema_type, ns, addr, rng, 1 + i % 2)  # alternate versions 1 and 2
+            text = build_case(schema_type, ns, rng)
             # The name a user would type: the one the schema itself gives, when it gives one.
             try:
-                derived = ANALYSERS[schema_type](text, {}, config).expected_name
+                derived = ANALYSERS[schema_type](text, config).expected_name
             except Exception:
                 derived = None
             name = derived or f"{ns}.Unnamed"
             request = ValidationRequest(name=name, schema_type=schema_type, schema=text, compatibility="BACKWARD",
-                                        references=rows, previous_name=None, existing_names=[])
+                                        previous_name=None, existing_names=[])
             try:
                 result = validate(request, client, config)
-                # With references the name is only known after they are loaded: take it from C3.
-                if result.message.startswith(_MISMATCH) and result.message.endswith("'."):
-                    name = result.message[len(_MISMATCH):-2]
-                    request = dataclasses.replace(request, name=name)
-                    result = validate(request, client, config)
                 valid, message = result.valid, result.message
             except Exception as e:  # validate must never raise
                 valid, message = False, f"{_INTERNAL}raised {type(e).__name__}: {e}"
-            status, body = register(sr_url, name, text, schema_type, rows)
+            status, body = register(sr_url, name, text, schema_type)
             category = classify(valid, message, status == 200)
             counts[(schema_type, category)] += 1
             if not category.startswith("agree"):

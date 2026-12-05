@@ -8,7 +8,7 @@ import json
 import os
 import urllib.parse
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -62,11 +62,8 @@ def quote(subject: str) -> str:
     return urllib.parse.quote(subject, safe="")
 
 
-def _register(subject: str, schema: str, schema_type: str = "AVRO",
-              references: Sequence[dict[str, object]] | None = None) -> Response:
+def _register(subject: str, schema: str, schema_type: str = "AVRO") -> Response:
     body: dict[str, object] = {"schema": schema, "schemaType": schema_type}
-    if references:
-        body["references"] = list(references)
     return sr_call("POST", f"/subjects/{quote(subject)}/versions", body)
 
 
@@ -91,7 +88,7 @@ def sr() -> HttpSchemaRegistryClient:
 
 @pytest.fixture
 def register() -> Register:
-    """register(subject, schema_text, schema_type="AVRO", references=None) -> (status, body)."""
+    """register(subject, schema_text, schema_type="AVRO") -> (status, body)."""
     return _register
 
 

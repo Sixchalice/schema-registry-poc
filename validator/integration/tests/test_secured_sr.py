@@ -15,7 +15,6 @@ import requests
 
 from schema_validator import (
     HttpSchemaRegistryClient,
-    ReferenceInput,
     ValidationRequest,
     ValidationResult,
     ValidatorConfig,
@@ -49,18 +48,17 @@ def run(request: ValidationRequest, username: str | None, password: str | None) 
     return validate(request, HttpSchemaRegistryClient.from_config(config), config)
 
 
-def create(name: str, schema: str, references: list[ReferenceInput] | None = None,
-           previous_name: str | None = None) -> ValidationRequest:
+def create(name: str, schema: str, previous_name: str | None = None) -> ValidationRequest:
     return ValidationRequest(
         name=name, schema_type="AVRO", schema=schema, compatibility="BACKWARD",
-        references=references or [], previous_name=previous_name, existing_names=[],
+        previous_name=previous_name, existing_names=[],
     )
 
 
-def register_as_admin(subject: str, schema: str, references: list[dict[str, object]] | None = None) -> None:
+def register_as_admin(subject: str, schema: str) -> None:
     response = requests.post(
         f"{SECURED_SR_URL}/subjects/{subject}/versions", headers=_HEADERS, auth=("admin", "admin-secret"),
-        data=json.dumps({"schema": schema, "schemaType": "AVRO", "references": references or []}), timeout=20,
+        data=json.dumps({"schema": schema, "schemaType": "AVRO"}), timeout=20,
     )
     assert response.status_code == 200, response.text
 
@@ -81,13 +79,6 @@ def test_401_is_e4(ns: str, username: str | None, password: str | None) -> None:
 def test_user_without_acls_is_e4(ns: str) -> None:
     result = run(create(f"{ns}.Order", avro("Order", ns, ORDER_FIELDS)), "no-acl", "no-acl-secret")
     assert result == E4
-
-
-def test_403_on_a_reference_lookup_is_e4(ns: str) -> None:
-    # The first call for this request is the lookup of the referenced subject.
-    schema = avro("Order", ns, [{"name": "addr", "type": f"{ns}.Address"}])
-    request = create(f"{ns}.Order", schema, [ReferenceInput(f"{ns}.Address", f"{ns}.Address", 1)])
-    assert run(request, "no-acl", "no-acl-secret") == E4
 
 
 def test_compatibility_check_needs_subject_write(ns: str) -> None:
@@ -131,44 +122,18 @@ def test_validator_user_edit(ns: str) -> None:
     assert result.message.startswith("Not BACKWARD-compatible with version 1: The field 'zip' ")
 
 
-def test_validator_user_with_a_reference(ns: str) -> None:
-    register_as_admin(f"{ns}.Address", avro("Address", ns, [{"name": "city", "type": "string"}]))
-    schema = avro("Order", ns, [{"name": "addr", "type": f"{ns}.Address"}])
-    result = run(create(f"{ns}.Order", schema, [ReferenceInput(f"{ns}.Address", f"{ns}.Address", 1)]), "validator", "validator-secret")
-    assert result == ValidationResult(True, "Warning", messages.PINNED_WARNING.format(list=f"{ns}.Address v1"))
-
-
-@pytest.mark.parametrize("version", ["latest", "1"])
-def test_version_lookups_need_subject_read(ns: str, version: str) -> None:
-    response = requests.get(f"{SECURED_SR_URL}/subjects/{ns}.Order/versions/{version}",
+def test_version_lookups_need_subject_read(ns: str) -> None:
+    response = requests.get(f"{SECURED_SR_URL}/subjects/{ns}.Order/versions/latest",
                             auth=("no-acl", "no-acl-secret"), timeout=20)
     assert response.status_code == 403
     assert response.json() == {"error_code": 40301, "message": f"User is denied operation Read on Subject: {ns}.Order"}
 
 
-@pytest.mark.parametrize("version", ["latest", "1"])
-def test_missing_subject_is_404_for_the_validator_user(ns: str, version: str) -> None:
+def test_missing_subject_is_404_for_the_validator_user(ns: str) -> None:
     # Not 403: with its ACLs on '*' the validator can tell "not registered" from "not allowed".
-    response = requests.get(f"{SECURED_SR_URL}/subjects/{ns}.Order/versions/{version}",
+    response = requests.get(f"{SECURED_SR_URL}/subjects/{ns}.Order/versions/latest",
                             auth=("validator", "validator-secret"), timeout=20)
     assert (response.status_code, response.json()["error_code"]) == (404, 40401)
-
-
-def test_validator_user_with_a_transitive_reference(ns: str) -> None:
-    # Address references Country, so the validator also calls /versions/{v} for Country.
-    register_as_admin(f"{ns}.Country", avro("Country", ns, [{"name": "code", "type": "string"}]))
-    register_as_admin(f"{ns}.Address", avro("Address", ns, [{"name": "country", "type": f"{ns}.Country"}]),
-                      [{"name": f"{ns}.Country", "subject": f"{ns}.Country", "version": 1}])
-    schema = avro("Order", ns, [{"name": "addr", "type": f"{ns}.Address"}])
-    request = create(f"{ns}.Order", schema, [ReferenceInput(f"{ns}.Address", f"{ns}.Address", 1)])
-    client = HttpSchemaRegistryClient(SECURED_SR_URL, "validator", "validator-secret")
-    calls: list[str] = []
-    original = client.get_version
-    client.get_version = lambda subject, version: (calls.append(f"{subject} v{version}"), original(subject, version))[1]  # type: ignore[method-assign]
-    result = validate(request, client, ValidatorConfig(sr_url=SECURED_SR_URL))
-    assert result == ValidationResult(True, "Warning", messages.PINNED_WARNING.format(list=f"{ns}.Address v1"))
-    assert calls == [f"{ns}.Country v1"]
-
 
 
 def test_schema_lookup_by_validator_user(ns: str) -> None:
@@ -176,9 +141,9 @@ def test_schema_lookup_by_validator_user(ns: str) -> None:
     register_as_admin(name, avro("Order", ns, ORDER_FIELDS))
     client = HttpSchemaRegistryClient(SECURED_SR_URL, "validator", "validator-secret")
 
-    assert client.registered_version(name, avro("Order", ns, ORDER_FIELDS), "AVRO", []) == 1
+    assert client.registered_version(name, avro("Order", ns, ORDER_FIELDS), "AVRO") == 1
     assert client.registered_version(name, avro("Order", ns, ORDER_FIELDS + [{"name": "z", "type": "string"}]),
-                                     "AVRO", []) is None
+                                     "AVRO") is None
 
 
 def test_level_and_schema_change_by_validator_user(ns: str) -> None:
@@ -189,7 +154,7 @@ def test_level_and_schema_change_by_validator_user(ns: str) -> None:
     assert put.status_code == 200, put.text
     changed = avro("Order", ns, ORDER_FIELDS + [{"name": "zip", "type": "string"}])
     request = ValidationRequest(name=name, schema_type="AVRO", schema=changed, compatibility="FULL",
-                                references=[], previous_name=name, existing_names=[])
+                                previous_name=name, existing_names=[])
 
     result = run(request, "validator", "validator-secret")
 

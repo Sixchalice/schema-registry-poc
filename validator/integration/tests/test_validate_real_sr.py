@@ -2,10 +2,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 
 import pytest
-import requests
 from confluent_kafka.schema_registry import SchemaRegistryClient, record_subject_name_strategy
 from confluent_kafka.schema_registry.json_schema import JSONSerializer
 from confluent_kafka.serialization import MessageField, SerializationContext
@@ -13,14 +12,12 @@ from referencing.exceptions import Unresolvable
 
 from schema_validator import (
     HttpSchemaRegistryClient,
-    ReferenceInput,
     ValidationRequest,
     ValidationResult,
     ValidatorConfig,
     messages,
     validate,
 )
-from schema_validator.models import proto_import_path
 from schema_validator.sr_client import SchemaRegistryRejected
 from schema_validator.validator import _sr_failure
 
@@ -49,11 +46,11 @@ class RecordingClient:
         return getattr(self.inner, method)
 
 
-def request(name: str, schema_type: str, schema: str, references: Sequence[ReferenceInput] = (),
+def request(name: str, schema_type: str, schema: str,
             previous_name: str | None = None, compatibility: str = "BACKWARD") -> ValidationRequest:
     return ValidationRequest(
         name=name, schema_type=schema_type, schema=schema, compatibility=compatibility,
-        references=list(references), previous_name=previous_name, existing_names=[],
+        previous_name=previous_name, existing_names=[],
     )
 
 
@@ -136,39 +133,6 @@ def test_stage_c_failure(client: HttpSchemaRegistryClient, config: ValidatorConf
         False, "Error", messages.NAME_MISMATCH.format(expected_name=f"{ns}.Order"))
 
 
-def test_stage_d_failure(client: HttpSchemaRegistryClient, config: ValidatorConfig, ns: str) -> None:
-    customer = json.dumps({"type": "record", "name": "Customer", "namespace": ns,
-                           "fields": [{"name": "addr", "type": f"{ns}.Address"}]})
-
-    result = validate(request(f"{ns}.Customer", "AVRO", customer, [ReferenceInput(f"{ns}.Address", f"{ns}.Address", 1)]),
-                      client, config)
-
-    assert result == ValidationResult(
-        False, "Error", messages.REF_NOT_REGISTERED.format(s=f"{ns}.Address"))
-
-
-def test_version_conflict_real_sr(
-    client: HttpSchemaRegistryClient, config: ValidatorConfig, register: Register, ns: str,
-) -> None:
-    # Audit F1: Line pinned Money v1, Money is now v2, and Order uses both.
-    money, line = f"{ns}.Money", f"{ns}.Line"
-    money1 = {"type": "record", "name": "Money", "namespace": ns, "fields": [{"name": "amount", "type": "long"}]}
-    money2 = {**money1, "fields": money1["fields"] + [{"name": "currency", "type": "string", "default": "EUR"}]}
-    assert register(money, json.dumps(money1))[0] == 200
-    assert register(line, json.dumps({"type": "record", "name": "Line", "namespace": ns,
-                                      "fields": [{"name": "price", "type": money}]}),
-                    "AVRO", [{"name": money, "subject": money, "version": 1}])[0] == 200
-    assert register(money, json.dumps(money2))[0] == 200
-    order = json.dumps({"type": "record", "name": "Order", "namespace": ns, "fields": [
-        {"name": "line", "type": line}, {"name": "total", "type": money}]})
-
-    result = validate(request(f"{ns}.Order", "AVRO", order,
-                              [ReferenceInput(line, line, 1), ReferenceInput(money, money, 2)]), client, config)
-
-    assert result == ValidationResult(False, "Error", messages.REF_VERSION_CONFLICT_DIRECT.format(
-        s=money, uses=f"v1 through '{line}', v2 directly", chosen=2))
-
-
 def test_stage_e_invalid(client: HttpSchemaRegistryClient, config: ValidatorConfig, ns: str) -> None:
     # fastavro accepts a duplicate field name; the registry does not.
     schema = json.dumps({"type": "record", "name": "Order", "namespace": ns,
@@ -214,86 +178,6 @@ def test_stage_e_incompatible(
     assert result.message.startswith("Not BACKWARD-compatible with version 1: "), result.message
     assert "\n" not in result.message
     assert "oldSchema" not in result.message
-
-
-def address(schema_type: str, ns: str) -> str:
-    if schema_type == "JSON":
-        return json.dumps({"$schema": "http://json-schema.org/draft-07/schema#", "title": f"{ns}.Address",
-                           "type": "object", "properties": {"city": {"type": "string"}},
-                           "definitions": {"Zip": {"type": "string"}}})
-    if schema_type == "AVRO":
-        return json.dumps({"type": "record", "name": "Address", "namespace": ns,
-                           "fields": [{"name": "city", "type": "string"}]})
-    return f'syntax = "proto3";\npackage {ns};\nmessage Address {{ string city = 1; }}\n'
-
-
-def customer(schema_type: str, ns: str) -> tuple[str, ReferenceInput]:
-    """A Customer that uses Address, and the reference row a user would enter for it."""
-    subject = f"{ns}.Address"
-    if schema_type == "AVRO":
-        text = json.dumps({"type": "record", "name": "Customer", "namespace": ns,
-                           "fields": [{"name": "addr", "type": subject}]})
-        return text, ReferenceInput(subject, subject, 1)
-    if schema_type == "JSON":
-        # With and without a #fragment: both match the row without the fragment.
-        text = json.dumps({"$schema": "http://json-schema.org/draft-07/schema#", "title": f"{ns}.Customer",
-                           "type": "object",
-                           "properties": {"addr": {"$ref": "address.json"},
-                                          "zip": {"$ref": "address.json#/definitions/Zip"}}})
-        return text, ReferenceInput(subject, "address.json", 1)
-    text = (f'syntax = "proto3";\npackage {ns};\nimport "{proto_import_path(subject)}";\n'
-            f'message Customer {{ Address addr = 1; }}\n')
-    return text, ReferenceInput(subject, None, 1)
-
-
-@pytest.mark.parametrize("schema_type", FORMATS)
-def test_references_end_to_end(
-    client: HttpSchemaRegistryClient,
-    config: ValidatorConfig,
-    register: Register,
-    ns: str,
-    schema_type: str,
-) -> None:
-    subject = f"{ns}.Address"
-    assert register(subject, address(schema_type, ns), schema_type)[0] == 200
-    text, row = customer(schema_type, ns)
-
-    result = validate(request(f"{ns}.Customer", schema_type, text, [row]), client, config)
-
-    assert result == ValidationResult(True, "Warning", messages.PINNED_WARNING.format(list=f"{subject} v1"))
-    ref_name = proto_import_path(subject) if schema_type == "PROTOBUF" else (row.ref_string or subject)
-    status, body = register(f"{ns}.Customer", text, schema_type,
-                            [{"name": ref_name, "subject": subject, "version": 1}])
-    assert status == 200, body
-
-
-@pytest.mark.parametrize("uses_address", [True, False], ids=["both", "nested-only"])
-def test_avro_name_nested_in_a_reference(
-    client: HttpSchemaRegistryClient,
-    config: ValidatorConfig,
-    register: Register,
-    ns: str,
-    uses_address: bool,
-) -> None:
-    # The enum Country is defined inside Address. The registry accepts its use through the
-    # Address reference; the validator does not, because the Python serializer cannot load it
-    # (test_python_clients.py::test_python_client_cannot_use_a_type_nested_in_a_reference).
-    subject = f"{ns}.Address"
-    address_text = json.dumps({"type": "record", "name": "Address", "namespace": ns, "fields": [
-        {"name": "city", "type": "string"},
-        {"name": "country", "type": {"type": "enum", "name": "Country", "symbols": ["NL", "US"]}}]})
-    assert register(subject, address_text)[0] == 200
-    fields = [{"name": "country", "type": f"{ns}.Country"}]
-    if uses_address:
-        fields.insert(0, {"name": "addr", "type": subject})
-    text = json.dumps({"type": "record", "name": "Customer", "namespace": ns, "fields": fields})
-
-    result = validate(request(f"{ns}.Customer", "AVRO", text, [ReferenceInput(subject, subject, 1)]), client, config)
-
-    assert result == ValidationResult(
-        False, "Error", messages.AVRO_NESTED_IN_REFERENCE.format(name=f"{ns}.Country", schema=subject))
-    status, body = register(f"{ns}.Customer", text, "AVRO", [{"name": subject, "subject": subject, "version": 1}])
-    assert status == 200, body
 
 
 def test_level_warning_on_edit(
@@ -403,37 +287,6 @@ def test_format_change_on_edit_is_an_error(
         name=name, registered="AVRO", requested="JSON"))
 
 
-def test_level_change_gap_is_closed(
-    client: HttpSchemaRegistryClient,
-    config: ValidatorConfig,
-    register: Register,
-    set_subject_level: Callable[[str, str], Response],
-    ns: str,
-) -> None:
-    # Same text, a newer reference version and a level change: the new Money v2 would be registered
-    # under the old level, so it counts as a schema change.
-    money, name = f"{ns}.Money", f"{ns}.Order"
-    money1 = {"type": "record", "name": "Money", "namespace": ns, "fields": [{"name": "amount", "type": "long"}]}
-    money2 = {**money1, "fields": [{"name": "value", "type": "long"}]}
-    text = json.dumps({"type": "record", "name": "Order", "namespace": ns,
-                       "fields": [{"name": "total", "type": money}]})
-    assert set_subject_level(money, "NONE")[0] == 200
-    assert register(money, json.dumps(money1))[0] == 200
-    assert set_subject_level(name, "NONE")[0] == 200
-    assert register(name, text, "AVRO", [{"name": money, "subject": money, "version": 1}])[0] == 200
-    assert register(money, json.dumps(money2))[0] == 200
-
-    same = validate(request(name, "AVRO", text, [ReferenceInput(money, money, 1)],
-                            previous_name=name, compatibility="FULL"), client, config)
-    newer = validate(request(name, "AVRO", text, [ReferenceInput(money, money, 2)],
-                             previous_name=name, compatibility="FULL"), client, config)
-
-    assert same.validationType == "Warning"
-    assert messages.LEVEL_WARNING.format(sr_level="NONE", compatibility="FULL") in same.message
-    assert newer == ValidationResult(False, "Error", messages.LEVEL_AND_SCHEMA_CHANGED.format(
-        sr_level="NONE", compatibility="FULL"))
-
-
 def test_level_change_with_reformatted_unchanged_schema(
     client: HttpSchemaRegistryClient,
     config: ValidatorConfig,
@@ -502,7 +355,7 @@ def test_avro_rules_the_registry_does_not_have(
 ) -> None:
     # What the registry itself says about each shape, and that the validator stops before asking it.
     text = json.dumps({"type": "record", "name": "Order", "namespace": ns, "fields": build(ns)})
-    assert sr.check_compatibility(f"{ns}.Order", text, "AVRO", ()).is_compatible is registry_accepts
+    assert sr.check_compatibility(f"{ns}.Order", text, "AVRO").is_compatible is registry_accepts
     recording = RecordingClient(client)
     result = validate(request(f"{ns}.Order", "AVRO", text), recording, config)  # type: ignore[arg-type]
     assert result == ValidationResult(False, "Error", expected(ns))
@@ -510,40 +363,7 @@ def test_avro_rules_the_registry_does_not_have(
 
 
 
-def test_unknown_version_is_not_found(
-    client: HttpSchemaRegistryClient, config: ValidatorConfig, register: Register, ns: str,
-) -> None:
-    subject = f"{ns}.Address"
-    assert register(subject, address("AVRO", ns))[0] == 200
-    text, _ = customer("AVRO", ns)
-
-    result = validate(request(f"{ns}.Customer", "AVRO", text, [ReferenceInput(subject, subject, 9)]),
-                      client, config)
-
-    assert result == ValidationResult(
-        False, "Error", messages.REF_VERSION_NOT_FOUND.format(s=subject, v=9, latest=1))
-
-
-def test_soft_deleted_version_is_not_found(
-    client: HttpSchemaRegistryClient, config: ValidatorConfig, register: Register, ns: str,
-) -> None:
-    subject = f"{ns}.Address"
-    assert register(subject, address("AVRO", ns))[0] == 200
-    v2 = json.dumps({"type": "record", "name": "Address", "namespace": ns, "fields": [
-        {"name": "city", "type": "string"}, {"name": "zip", "type": "string", "default": ""}]})
-    assert register(subject, v2)[0] == 200
-    deleted = requests.delete(f"{config.sr_url}/subjects/{subject}/versions/1", timeout=20)
-    assert deleted.status_code == 200, deleted.text
-    text, _ = customer("AVRO", ns)
-
-    result = validate(request(f"{ns}.Customer", "AVRO", text, [ReferenceInput(subject, subject, 1)]),
-                      client, config)
-
-    assert result == ValidationResult(
-        False, "Error", messages.REF_VERSION_NOT_FOUND.format(s=subject, v=1, latest=2))
-
-
-def test_top_level_enum_warns(
+def test_top_level_enum_is_an_error(
     client: HttpSchemaRegistryClient,
     config: ValidatorConfig,
     ns: str,
@@ -553,7 +373,38 @@ def test_top_level_enum_warns(
 
     result = validate(request(name, "AVRO", enum), client, config)
 
-    assert result == ValidationResult(True, "Warning", messages.AVRO_NOT_A_MESSAGE.format(kind="enum"))
+    assert result == ValidationResult(False, "Error", messages.AVRO_NOT_A_RECORD.format(kind="enum"))
+
+
+def _outside_cases() -> list[tuple[str, str, str]]:
+    """(format, schema text, expected message) with NS for the namespace; each uses NS.Address from outside."""
+    return [
+        ("AVRO", '{"type":"record","name":"C","namespace":"NS","fields":[{"name":"a","type":"NS.Address"}]}',
+         messages.AVRO_UNDEFINED_TYPE.format(name="NS.Address")),
+        ("JSON", '{"$schema":"http://json-schema.org/draft-07/schema#","title":"NS.C","type":"object",'
+                 '"properties":{"a":{"$ref":"address.json"}}}',
+         messages.JSON_REF_EXTERNAL.format(paths="'/properties/a/$ref'")),
+        ("PROTOBUF", 'syntax = "proto3";\npackage NS;\nimport "NSPATH/Address.proto";\nmessage C { string a = 1; }',
+         messages.PROTO_IMPORT_NOT_ALLOWED.format(x="NSPATH/Address.proto")),
+    ]
+
+
+@pytest.mark.parametrize("schema_type, text, message", _outside_cases())
+def test_outside_schema_is_refused_before_the_registry(
+    client: HttpSchemaRegistryClient, config: ValidatorConfig, register: Register, ns: str,
+    schema_type: str, text: str, message: str,
+) -> None:
+    # Even with NS.Address registered, a schema cannot use it: there are no references.
+    def place(value: str) -> str:
+        return value.replace("NSPATH", ns.replace(".", "/")).replace("NS", ns)
+
+    assert register(f"{ns}.Address", order(schema_type, ns, "Address"), schema_type)[0] == 200
+    recording = RecordingClient(client)
+
+    result = validate(request(f"{ns}.C", schema_type, place(text)), recording, config)
+
+    assert result == ValidationResult(False, "Error", place(message))
+    assert recording.calls == []
 
 
 def test_nested_error_type_is_ok(
@@ -627,32 +478,3 @@ def test_json_format_warns(client: HttpSchemaRegistryClient, config: ValidatorCo
         True, "Warning", messages.JSON_FORMAT_NOT_CHECKED.format(paths="'/properties/e/format'"))
 
 
-def test_avro_empty_reference_text_is_refused(
-    client: HttpSchemaRegistryClient, config: ValidatorConfig, register: Register, ns: str,
-) -> None:
-    subject = f"{ns}.A"
-    record_a = json.dumps({"type": "record", "name": "A", "namespace": ns,
-                           "fields": [{"name": "x", "type": "string"}]})
-    assert register(subject, record_a)[0] == 200
-    uses_a = json.dumps({"type": "record", "name": "M", "namespace": ns,
-                         "fields": [{"name": "a", "type": subject}]})
-
-    result = validate(request(f"{ns}.M", "AVRO", uses_a, [ReferenceInput(subject, "", 1)]), client, config)
-
-    assert result == ValidationResult(False, "Error", messages.AVRO_REF_STRING.format(s=subject))
-
-
-def test_avro_reference_with_its_name_registers(
-    client: HttpSchemaRegistryClient, config: ValidatorConfig, register: Register, ns: str,
-) -> None:
-    subject = f"{ns}.A"
-    record_a = json.dumps({"type": "record", "name": "A", "namespace": ns,
-                           "fields": [{"name": "x", "type": "string"}]})
-    assert register(subject, record_a)[0] == 200
-    uses_a = json.dumps({"type": "record", "name": "M", "namespace": ns,
-                         "fields": [{"name": "a", "type": subject}]})
-
-    result = validate(request(f"{ns}.M", "AVRO", uses_a, [ReferenceInput(subject, subject, 1)]), client, config)
-
-    assert result == ValidationResult(True, "Warning", messages.PINNED_WARNING.format(list=f"{subject} v1"))
-    assert register(f"{ns}.M", uses_a, "AVRO", [{"name": subject, "subject": subject, "version": 1}])[0] == 200

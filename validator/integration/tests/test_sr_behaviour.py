@@ -17,7 +17,7 @@ from schema_validator import HttpSchemaRegistryClient, ValidationRequest, Valida
 from schema_validator import messages
 from schema_validator.formats import protobuf
 from schema_validator.models import DEFAULT_BUILTIN_PROTO_IMPORTS
-from schema_validator.sr_client import CompatibilityVerdict, SchemaRegistryUnavailable, SrReference
+from schema_validator.sr_client import CompatibilityVerdict, SchemaRegistryUnavailable
 from schema_validator.sr_messages import invalid_schema_reason, parse_incompatibility
 
 FORMATS = ("AVRO", "JSON", "PROTOBUF")
@@ -58,25 +58,17 @@ def incompatible_edit(schema_type: str, ns: str) -> str:
     return f'syntax = "proto3";\npackage {ns};\nmessage Order {{ int32 id = 1; }}\n'
 
 
-def address(schema_type: str, ns: str) -> str:
-    return valid_schema(schema_type, ns, "Address")
-
-
-def _ref(name: str, subject: str, version: int = 1) -> list[dict[str, object]]:
-    return [{"name": name, "subject": subject, "version": version}]
-
-
 # Item 1
 
 @pytest.mark.parametrize("schema_type", FORMATS)
 def test_new_subject_valid(sr: HttpSchemaRegistryClient, ns: str, schema_type: str) -> None:
-    verdict = sr.check_compatibility(f"{ns}.Order", valid_schema(schema_type, ns), schema_type, ())
+    verdict = sr.check_compatibility(f"{ns}.Order", valid_schema(schema_type, ns), schema_type)
     assert verdict == CompatibilityVerdict(True, ())
 
 
 @pytest.mark.parametrize("schema_type", FORMATS)
 def test_new_subject_invalid(sr: HttpSchemaRegistryClient, ns: str, schema_type: str) -> None:
-    verdict = sr.check_compatibility(f"{ns}.Order", invalid_schema(schema_type, ns), schema_type, ())
+    verdict = sr.check_compatibility(f"{ns}.Order", invalid_schema(schema_type, ns), schema_type)
     assert verdict.is_compatible is False
     assert verdict.messages[0].startswith("Invalid schema ")
     assert "details: " in verdict.messages[0]
@@ -95,7 +87,7 @@ def test_incompatible_messages_parse(
     subject = f"{ns}.Order"
     assert register(subject, valid_schema(schema_type, ns), schema_type)[0] == 200
 
-    verdict = sr.check_compatibility(subject, incompatible_edit(schema_type, ns), schema_type, ())
+    verdict = sr.check_compatibility(subject, incompatible_edit(schema_type, ns), schema_type)
 
     assert verdict.is_compatible is False
     parsed = parse_incompatibility(verdict.messages)
@@ -106,41 +98,6 @@ def test_incompatible_messages_parse(
 
 
 # Item 4: the registry does not enforce the validator's own rules
-
-@pytest.mark.parametrize("schema_type", FORMATS)
-def test_sr_accepts_unused_reference_row(register: Register, ns: str, schema_type: str) -> None:
-    assert register(f"{ns}.Address", address(schema_type, ns), schema_type)[0] == 200
-    ref_name = {"AVRO": f"{ns}.Address", "JSON": "address.json", "PROTOBUF": f"{ns}/Address.proto"}[schema_type]
-
-    status, body = register(f"{ns}.Order", valid_schema(schema_type, ns), schema_type,
-                            _ref(ref_name, f"{ns}.Address"))
-
-    assert status == 200, body
-
-
-def test_sr_accepts_protobuf_reference_name_mismatch(register: Register, ns: str) -> None:
-    assert register(f"{ns}.Address", address("PROTOBUF", ns), "PROTOBUF")[0] == 200
-    order = (f'syntax = "proto3";\npackage {ns};\nimport "acme/address.proto";\n'
-             f'message Order {{ {ns}.Address a = 1; }}\n')
-
-    status, body = register(f"{ns}.Order", order, "PROTOBUF", _ref("acme/other.proto", f"{ns}.Address"))
-
-    assert status == 200, body
-
-
-def test_sr_accepts_protobuf_cycle(register: Register, ns: str) -> None:
-    assert register(f"{ns}.Address", address("PROTOBUF", ns), "PROTOBUF")[0] == 200
-    customer = (f'syntax = "proto3";\npackage {ns};\nimport "{ns}/Address.proto";\n'
-                f'message Customer {{ Address a = 1; }}\n')
-    status, body = register(f"{ns}.Customer", customer, "PROTOBUF", _ref(f"{ns}/Address.proto", f"{ns}.Address"))
-    assert status == 200, body
-    address_v2 = (f'syntax = "proto3";\npackage {ns};\nimport "{ns}/Customer.proto";\n'
-                  f'message Address {{ string id = 1; Customer c = 2; }}\n')
-
-    status, body = register(f"{ns}.Address", address_v2, "PROTOBUF", _ref(f"{ns}/Customer.proto", f"{ns}.Customer"))
-
-    assert status == 200, body
-
 
 def test_sr_accepts_json_title_with_space(register: Register, ns: str) -> None:
     schema = json.dumps({"title": f"{ns}.My Order", "type": "object"})
@@ -198,10 +155,9 @@ def test_builtin_imports(register: Register, ns: str, path: str) -> None:
     status, body = register(f"{ns}.Order", text, "PROTOBUF")
 
     assert status == 200, body
-    # It also compiles locally with the bundled _proto directory, and needs no reference row.
-    analysis = protobuf.analyse(text, {}, ValidatorConfig())
+    # It also compiles locally with the bundled _proto directory, and the import is allowed.
+    analysis = protobuf.analyse(text, ValidatorConfig())
     assert analysis.errors == []
-    assert analysis.external_refs == set()
 
 
 @pytest.mark.parametrize(("path", "type_name"), [
@@ -233,22 +189,6 @@ def test_get_latest_missing(
     assert sr.get_latest(f"{ns}.none") is None
 
 
-def test_get_version_missing(
-    sr: HttpSchemaRegistryClient,
-    register: Register,
-    raw_get: Callable[[str], Response],
-    ns: str,
-) -> None:
-    subject = f"{ns}.Order"
-    assert register(subject, valid_schema("AVRO", ns))[0] == 200
-
-    status, body = raw_get(f"/subjects/{subject}/versions/99")
-    assert status == 404
-    assert isinstance(body, dict) and body.get("error_code") == 40402
-
-    assert sr.get_version(subject, 99) is None
-
-
 def test_404_from_a_wrong_base_url_is_not_not_found(
     register: Register,
     raw_get: Callable[[str], Response],
@@ -256,24 +196,20 @@ def test_404_from_a_wrong_base_url_is_not_not_found(
     ns: str,
 ) -> None:
     # A wrong base URL also gives 404, but without a "not found" code. Taking it for
-    # "not registered" would make every create pass and every reference fail D1.
+    # "not registered" would make every edit look like a first version.
     subject = f"{ns}.Order"
     assert register(subject, valid_schema("AVRO", ns))[0] == 200
-    for path in (f"/no-such-prefix/subjects/{subject}/versions/latest",
-                 f"/no-such-prefix/subjects/{subject}/versions/1"):
-        status, body = raw_get(path)
-        assert status == 404
-        assert isinstance(body, dict) and body.get("error_code") not in (40401, 40402), body
+    status, body = raw_get(f"/no-such-prefix/subjects/{subject}/versions/latest")
+    assert status == 404
+    assert isinstance(body, dict) and body.get("error_code") not in (40401, 40402), body
 
     wrong = HttpSchemaRegistryClient(config.sr_url + "/no-such-prefix")
     with pytest.raises(SchemaRegistryUnavailable):
         wrong.get_latest(f"{ns}.none")
-    with pytest.raises(SchemaRegistryUnavailable):
-        wrong.get_version(subject, 1)
 
     create = ValidationRequest(
         name=f"{ns}.Fresh", schema_type="AVRO", schema=valid_schema("AVRO", ns, "Fresh"),
-        compatibility="BACKWARD", references=[], previous_name=None, existing_names=[],
+        compatibility="BACKWARD", previous_name=None, existing_names=[],
     )
     assert validate(create, wrong, config) == ValidationResult(False, "Error", messages.SR_UNREACHABLE)
 
@@ -299,7 +235,7 @@ def test_stalled_body_is_unreachable() -> None:
         client = HttpSchemaRegistryClient(f"http://127.0.0.1:{server.getsockname()[1]}", timeout_seconds=1)
         request = ValidationRequest(
             name="stalled.Fresh", schema_type="AVRO", schema=valid_schema("AVRO", "stalled", "Fresh"),
-            compatibility="BACKWARD", references=[], previous_name=None, existing_names=[],
+            compatibility="BACKWARD", previous_name=None, existing_names=[],
         )
         result = validate(request, client, ValidatorConfig())
     finally:
@@ -364,20 +300,6 @@ def test_sr_context_prefix_lands_in_another_context(
     assert raw_get(f"/subjects/{ns}.Order/versions")[0] == 404
 
 
-def test_sr_refuses_to_delete_a_referenced_subject(
-    register: Register, raw_get: Callable[[str], Response], config: ValidatorConfig, ns: str
-) -> None:
-    # Row 10: the delete fails with 422 (42206) and referencedby lists the schema ids.
-    address, customer = f"{ns}.Address", f"{ns}.Customer"
-    assert register(address, _avro("Address", ns, [{"name": "city", "type": "string"}]))[0] == 200
-    status, body = register(customer, _avro("Customer", ns, [{"name": "addr", "type": address}]), "AVRO",
-                            [{"name": address, "subject": address, "version": 1}])
-    assert status == 200, body
-    response = requests.delete(f"{config.sr_url}/subjects/{address}", headers=_JSON_HEADERS, timeout=20)
-    assert (response.status_code, response.json()["error_code"]) == (422, 42206)
-    assert raw_get(f"/subjects/{address}/versions/1/referencedby") == (200, [body["id"]])  # type: ignore[index]
-
-
 def test_soft_delete_drops_the_history_for_compatibility(
     register: Register, sr: HttpSchemaRegistryClient, config: ValidatorConfig, ns: str
 ) -> None:
@@ -388,56 +310,17 @@ def test_soft_delete_drops_the_history_for_compatibility(
     incompatible = _avro("Order", ns, [{"name": "id", "type": "string"}, {"name": "zip", "type": "string"}])
     assert register(name, v1)[0] == 200
     assert register(name, incompatible)[0] == 409
-    assert sr.check_compatibility(name, incompatible, "AVRO", ()).is_compatible is False
+    assert sr.check_compatibility(name, incompatible, "AVRO").is_compatible is False
 
     response = requests.delete(f"{config.sr_url}/subjects/{name}", headers=_JSON_HEADERS, timeout=20)
     assert (response.status_code, response.json()) == (200, [1])
 
     assert sr.get_latest(name) is None
-    assert sr.check_compatibility(name, incompatible, "AVRO", ()).is_compatible is True
+    assert sr.check_compatibility(name, incompatible, "AVRO").is_compatible is True
     status, _ = register(name, incompatible)
     assert status == 200
     latest = sr.get_latest(name)
     assert latest is not None and latest.version == 2
-
-
-def test_sr_stores_the_latest_version_for_reference_version_minus_one(
-    register: Register, sr: HttpSchemaRegistryClient, ns: str
-) -> None:
-    # Row 11: -1 is accepted at registration and stored as the concrete latest version.
-    address, customer = f"{ns}.Address", f"{ns}.Customer"
-    assert register(address, _avro("Address", ns, [{"name": "city", "type": "string"}]))[0] == 200
-    assert register(address, _avro("Address", ns, [{"name": "city", "type": "string"},
-                                                   {"name": "zip", "type": "string", "default": ""}]))[0] == 200
-    status, body = register(customer, _avro("Customer", ns, [{"name": "addr", "type": address}]), "AVRO",
-                            [{"name": address, "subject": address, "version": -1}])
-    assert status == 200, body
-    latest = sr.get_latest(customer)
-    assert latest is not None
-    assert [(r.name, r.subject, r.version) for r in latest.references] == [(address, address, 2)]
-
-
-def test_lookup_is_reference_order_sensitive(
-    register: Register, config: ValidatorConfig, ns: str
-) -> None:
-    # The registry's lookup (POST /subjects/{s}) compares the references in order: the same schema with
-    # its references reversed is not found, so registering it would add an identical new version.
-    one, two, main = f"{ns}.One", f"{ns}.Two", f"{ns}.Main"
-    assert register(one, _avro("One", ns, [{"name": "a", "type": "string"}]))[0] == 200
-    assert register(two, _avro("Two", ns, [{"name": "b", "type": "string"}]))[0] == 200
-    schema = _avro("Main", ns, [{"name": "x", "type": one}, {"name": "y", "type": two}])
-    refs = [{"name": one, "subject": one, "version": 1}, {"name": two, "subject": two, "version": 1}]
-    status, body = register(main, schema, "AVRO", refs)
-    assert status == 200, body
-
-    def lookup(references: list[dict[str, object]]) -> requests.Response:
-        return requests.post(
-            f"{config.sr_url}/subjects/{main}", headers=_JSON_HEADERS, timeout=20,
-            json={"schema": schema, "schemaType": "AVRO", "references": references})
-
-    assert lookup(refs).status_code == 200
-    reversed_lookup = lookup(list(reversed(refs)))
-    assert (reversed_lookup.status_code, reversed_lookup.json()["error_code"]) == (404, 40403)
 
 
 def test_registering_an_older_versions_text_reuses_its_id(
@@ -455,21 +338,7 @@ def test_registering_an_older_versions_text_reuses_its_id(
     assert status == 200, again
     assert again == body1  # type: ignore[comparison-overlap]
     assert raw_get(f"/subjects/{name}/versions") == (200, [1, 2])
-    assert sr.registered_version(name, v1, "AVRO", []) == 1
-
-
-def test_lookup_with_another_reference_version_is_not_found(
-    register: Register, sr: HttpSchemaRegistryClient, ns: str
-) -> None:
-    address, customer = f"{ns}.Address", f"{ns}.Customer"
-    assert register(address, _avro("Address", ns, [{"name": "city", "type": "string"}]))[0] == 200
-    assert register(address, _avro("Address", ns, [{"name": "city", "type": "string"},
-                                                   {"name": "zip", "type": "string", "default": ""}]))[0] == 200
-    text = _avro("Customer", ns, [{"name": "addr", "type": address}])
-    status, body = register(customer, text, "AVRO", [{"name": address, "subject": address, "version": 1}])
-    assert status == 200, body
-    assert sr.registered_version(customer, text, "AVRO", [SrReference(address, address, 1)]) == 1
-    assert sr.registered_version(customer, text, "AVRO", [SrReference(address, address, 2)]) is None
+    assert sr.registered_version(name, v1, "AVRO") == 1
 
 
 # Mode lookups (spec §7, E5)
@@ -553,7 +422,7 @@ def test_json_internal_refs(
          defs: definitions, "properties": {"a": {"$ref": ref}}}
     if with_id:
         d["$id"] = "https://acme.example/r8.json"
-    verdict = sr.check_compatibility(f"{ns}.Order", json.dumps(d), "JSON", ())
+    verdict = sr.check_compatibility(f"{ns}.Order", json.dumps(d), "JSON")
     assert verdict.is_compatible is accepted, verdict
 
 
