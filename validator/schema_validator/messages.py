@@ -51,7 +51,7 @@ LEVEL_WARNING = (
 )
 
 # Avro (5.1)
-AVRO_TOP_LEVEL = "The top level of an Avro schema must be a single record, enum or fixed."
+AVRO_TOP_LEVEL = "The top level of an Avro schema must be a single record."
 AVRO_NOT_A_RECORD = (
     "This Schema is an Avro {kind}. Under RecordNameStrategy a message must be a record, "
     "and a Schema cannot be used from another one. Make the top level a record."

@@ -114,7 +114,7 @@ All errors are collected; a stage is skipped only when it depends on one that fa
 | A4 | `name` is not empty, has no whitespace and does not start with `:` | `Schema name is invalid.` |
 | B, all | Avro and JSON text parses as JSON | `Schema is not valid JSON: {err}` |
 | B, Avro and JSON | The parsed text is nested no deeper than `max_nesting_depth` (also when it is so deep that the parser overflows) | `Schema is nested more than {max} levels deep, counting every JSON object and array.` |
-| B, Avro | The top level is one record, enum or fixed (anything else cannot be analysed) | `The top level of an Avro schema must be a single record, enum or fixed.` |
+| B, Avro | The top level is one record, enum or fixed (anything else cannot be analysed; an enum or fixed then gets the next row's error) | `The top level of an Avro schema must be a single record.` |
 | B, Avro | The top level is a record: under RecordNameStrategy a message must be a record, and an enum or fixed was useful only as a reference (the name is still derived, so C3 runs) | `This Schema is an Avro {kind}. Under RecordNameStrategy a message must be a record, and a Schema cannot be used from another one. Make the top level a record.` |
 | B, Avro | The full name has a namespace, and no dot-separated part of it is empty (`.Order`, `com..Order`) | `Avro schema needs a namespace, for example "namespace": "com.team.domain".` |
 | B, Avro | Every named type nested in the schema has a namespace: none sets `"namespace"` to `""`, `null` or anything that is not a dotted name (a nested type without a `namespace` inherits the schema's) | `Type '{name}' needs a namespace. Remove its "namespace" entry so it uses the schema's namespace.` |

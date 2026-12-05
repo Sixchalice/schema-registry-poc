@@ -1,5 +1,7 @@
 # Reference versions: what the platform must change
 
+> **Obsolete since 2026-12-05: do not implement.** The platform does not need schema references, so the validator no longer supports them (`docs/superpowers/specs/2026-12-05-no-references-design.md`). `ValidationRequest` has no `references` field and `ReferenceInput` is gone; passing `references=` raises `TypeError`. The platform needs no reference rows, version dropdowns or reference order rules. See "Changes from the version with references" in `README.md`. The rest of this page is kept as history.
+
 For the platform team. The validator library now needs a version in every reference row. A request without versions fails, so ship the library upgrade and the changes below in the same platform release.
 
 ## What to change

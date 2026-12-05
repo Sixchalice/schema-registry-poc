@@ -12,7 +12,7 @@ from schema_validator.formats._avro_defaults import default_errors
 from schema_validator.formats.avro import analyse
 from schema_validator.models import FormatAnalysis, ValidatorConfig
 
-TOP_LEVEL = ["The top level of an Avro schema must be a single record, enum or fixed."]
+TOP_LEVEL = ["The top level of an Avro schema must be a single record."]
 NAMESPACE = ['Avro schema needs a namespace, for example "namespace": "com.team.domain".']
 
 
