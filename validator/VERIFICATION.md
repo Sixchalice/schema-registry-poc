@@ -435,6 +435,19 @@ Not taken: C2 (the owner set security aside); C4 (non-ASCII Protobuf defaults ar
 
 Runs after these changes: unit `1040 passed`, 100% line and branch coverage (1,651 statements, 606 branches); integration `198 passed`, none skipped.
 
+## Without references (2026-12-05)
+
+The platform does not need schema references, so they were removed (`docs/superpowers/specs/2026-12-05-no-references-design.md`, plan `docs/superpowers/plans/2026-12-05-no-references.md`, branch `feature/schema-validator-no-refs`). Removed: `ReferenceInput` and `ValidationRequest.references`, A5, stage D (D1 to D7), the pinned warning, the E6 reference comparison and its order message, `max_reference_depth`, the client's `get_version`, `SrReference` and `SchemaVersion.references`, and `FormatAnalysis.external_refs`. New: `AVRO_UNDEFINED_TYPE`, `AVRO_NOT_A_RECORD` (a top-level enum or fixed was a warning), `JSON_REF_EXTERNAL`, `PROTO_IMPORT_NOT_ALLOWED`. Reworded: `LEVEL_AND_SCHEMA_CHANGED`, `JSON_NESTED_ID`, `PROTO_MESSAGE_COUNT`.
+
+Deleted with the feature: `tests/test_references.py`, the reference-only unit and integration tests, the `customer` fixtures, the Java probes `Enums`, `Nested`, `Pinned` and `ProtoRefs`, and the reference seeds of `integration/differential.py`. Two Python-client tests (`test_json_nested_schema_keyword_is_rejected`, `test_json_root_id_beside_root_ref_in_draft07_is_rejected`) keep only the validator's verdict; their serializer evidence needed a reference row.
+
+Runs on 2026-12-05 after these changes:
+
+- Unit: `862 passed`, 100% line and branch coverage (1,330 statements, 468 branches).
+- Integration: `161 passed`, none skipped. New: `test_outside_schema_is_refused_before_the_registry` (each format, with the outside subject registered: Error and no registry call), `test_top_level_enum_is_an_error`.
+- Differential (seed 2, 300 cases per format, 900 schemas): 0 false passes, 0 internal errors, 0 stage E only, exit 0; both passed / both rejected 207 / 541; rejected by an own rule 26 (Avro 15, JSON 5, Protobuf 6); rejected by a local parser 126 (Avro 11, JSON 15, Protobuf 100). The Protobuf share (33%) is close to the seed-13 run's (204 of 700, 29%): protoc is stricter than the registry, as before.
+- Java: `probe.Main` and `probe.Defaults` exit 0.
+
 ## Packaging
 
 `tests/test_packaging.py` builds the wheel from a copy of the tree with `setuptools.build_meta.build_wheel` on every unit-test run and checks that it holds every `.py` file and the 18 `.proto` files under `schema_validator/_proto/`, and no tests.

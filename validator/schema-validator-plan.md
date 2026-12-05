@@ -1,5 +1,7 @@
 # Schema deployment validator: implementation plan
 
+> **References removed (2026-12-05).** The platform does not need schema references, so the validator no longer supports them: see `docs/superpowers/specs/2026-12-05-no-references-design.md` and `docs/superpowers/plans/2026-12-05-no-references.md`. Section 6, the A5 and D rows, `ReferenceInput`, `max_reference_depth` and every reference-specific rule below are history. `README.md` is the current rule list.
+
 Target: Python 3.11 library that validates a "Schema" deployment in the America platform before it is registered in Confluent Schema Registry (SR).
 
 This document is self-contained. Implement exactly what is written here. The assumptions that were marked VERIFY in the first draft have been checked against a real Schema Registry 7.9.0 and real Python and Java clients; the results are in section 10 and are already folded into the rules below.
