@@ -614,7 +614,7 @@ def test_exception_with_failing_str_does_not_raise(
 def test_unanalysed_schema_without_errors_is_not_passed(
     sr: FakeSchemaRegistry, run: Callable, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    analysis = FormatAnalysis(None, set(), [])
+    analysis = FormatAnalysis(None, [])
     monkeypatch.setitem(ANALYSERS, "PROTOBUF", lambda *args: analysis)
     request = req("PROTOBUF", "order", "com.acme.Order")
     result = run(request, sr)

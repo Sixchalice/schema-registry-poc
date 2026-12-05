@@ -63,13 +63,13 @@ def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
     try:
         schema = json.loads(schema_text)
     except RecursionError:
-        return FormatAnalysis(None, None, [messages.SCHEMA_TOO_DEEP.format(max=config.max_nesting_depth)])
+        return FormatAnalysis(None, [messages.SCHEMA_TOO_DEEP.format(max=config.max_nesting_depth)])
     except ValueError as e:
-        return FormatAnalysis(None, None, [messages.NOT_JSON.format(err=e)])
+        return FormatAnalysis(None, [messages.NOT_JSON.format(err=e)])
     if json_depth(schema, config.max_nesting_depth) > config.max_nesting_depth:
-        return FormatAnalysis(None, None, [messages.SCHEMA_TOO_DEEP.format(max=config.max_nesting_depth)])
+        return FormatAnalysis(None, [messages.SCHEMA_TOO_DEEP.format(max=config.max_nesting_depth)])
     if not isinstance(schema, dict):
-        return FormatAnalysis(None, None, [messages.JSON_TOP_LEVEL])
+        return FormatAnalysis(None, [messages.JSON_TOP_LEVEL])
 
     errors: list[str] = []
     expected_name: str | None = None
@@ -133,7 +133,7 @@ def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
         rule_errors = True
     if rule_errors:
         # Where a "$ref" points cannot be trusted, so the "$ref" checks are skipped.
-        return FormatAnalysis(expected_name, None, errors)
+        return FormatAnalysis(expected_name, errors)
 
     # Steps 8 and 9 (a top-level javaType needs no check)
     try:
@@ -141,7 +141,7 @@ def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
         targets = [(pointer, ref, _target(base, ref)) for pointer, ref in ref_places]
     except _BadUri as e:
         errors.append(messages.JSON_INVALID.format(err=shorten(f"the {e.keyword} '{e.value}' is not a valid URI", _ERR_LIMIT)))
-        return FormatAnalysis(expected_name, None, errors)
+        return FormatAnalysis(expected_name, errors)
     # The registry rejects a "$ref" to this schema written with its own URL and a "#" under
     # draft-04 to 07 (and with no "$schema", which it reads as draft-07); under 2019-09 and
     # 2020-12 it reads one as a "#" ref, so its fragment gets the same pointer check.
@@ -176,7 +176,7 @@ def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
     if differ:
         errors.append(messages.JSON_REF_CLIENTS_DIFFER.format(paths=_paths(differ)))
     warnings = [messages.JSON_FORMAT_NOT_CHECKED.format(paths=_paths(format_places))] if format_places and not errors else []
-    return FormatAnalysis(expected_name, set(), errors, warnings)
+    return FormatAnalysis(expected_name, errors, warnings)
 
 
 # A "%" that is not followed by two upper-case hex digits: the registry's reading of it is not pinned.

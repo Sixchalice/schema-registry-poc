@@ -134,13 +134,15 @@ JSON_TOO_DEEP = "JSON schema is nested too deeply."
 SCHEMA_TOO_DEEP = "Schema is nested more than {max} levels deep, counting every JSON object and array."
 
 # Protobuf (5.3)
-PROTO_IMPORT_PATH = "Invalid import path '{x}'."
+PROTO_IMPORT_NOT_ALLOWED = (
+    "Your schema imports '{x}'. A schema cannot import another Schema; only the built-in "
+    "google/protobuf, google/type and confluent files can be imported. Define the message in this schema."
+)
 PROTO_INVALID = "Invalid Protobuf schema: {err}"
 PROTO_MORE_ERRORS = "and {n} more"
 PROTO_PACKAGE = "Protobuf schema needs a package, for example \"package com.team.domain;\"."
 PROTO_MESSAGE_COUNT = (
-    "A Protobuf schema must define exactly one top-level message (found {n}). "
-    "Nest the others inside it or move them to their own Schema."
+    "A Protobuf schema must define exactly one top-level message (found {n}). Nest the others inside it."
 )
 PROTO_GROUP = (
     "'{message}' has a group '{group}'. Schema Registry drops group fields, so Java producers cannot "

@@ -33,14 +33,13 @@ SCHEMAS = Path(__file__).parent / "schemas"
 
 def test_valid() -> None:
     result = run(rec("Order", [field("id", "string")], namespace="com.acme"))
-    assert result == FormatAnalysis("com.acme.Order", set(), [])
+    assert result == FormatAnalysis("com.acme.Order", [])
 
 
 def test_not_json() -> None:
     result = analyse("{not json", ValidatorConfig())
     assert len(result.errors) == 1
     assert result.errors[0].startswith("Schema is not valid JSON: ")
-    assert result.external_refs is None
 
 
 def nested(depth: int) -> str:
@@ -58,14 +57,12 @@ def test_depth_at_limit_passes_the_depth_check() -> None:
 def test_depth_above_limit_is_an_error() -> None:
     result = analyse(nested(65), ValidatorConfig())
     assert result.errors == TOO_DEEP
-    assert result.external_refs is None
 
 
 def test_parser_recursion_is_too_deep() -> None:
     # json.loads raises RecursionError, not ValueError, at about 1000 levels.
     result = analyse(nested(5000), ValidatorConfig())
     assert result.errors == TOO_DEEP
-    assert result.external_refs is None
 
 
 def test_configured_limit_is_used() -> None:
@@ -76,7 +73,6 @@ def test_configured_limit_is_used() -> None:
 def test_top_level_union() -> None:
     result = run(["null", rec("Order", [field("id", "string")], namespace="com.acme")])
     assert result.errors == TOP_LEVEL
-    assert result.external_refs is None
 
 
 def test_top_level_enum() -> None:
@@ -104,20 +100,17 @@ def test_top_level_type_that_is_not_a_string() -> None:
 def test_top_level_primitive() -> None:
     result = run("string")
     assert result.errors == TOP_LEVEL
-    assert result.external_refs is None
 
 
 def test_top_level_array() -> None:
     result = run({"type": "array", "items": "string"})
     assert result.errors == TOP_LEVEL
-    assert result.external_refs is None
 
 
 def test_no_namespace() -> None:
     result = run(rec("Order", [field("id", "string")]))
     assert result.errors == NAMESPACE
     assert result.expected_name is None
-    assert result.external_refs == set()
 
 
 def test_no_namespace_still_finds_undefined_types_and_validates() -> None:
@@ -146,7 +139,7 @@ def test_empty_name_part_is_no_namespace(name: str, namespace: str | None) -> No
 
 def test_dotted_name_wins() -> None:
     result = run(rec("com.real.Order", [field("id", "string")], namespace="ignored.ns"))
-    assert result == FormatAnalysis("com.real.Order", set(), [])
+    assert result == FormatAnalysis("com.real.Order", [])
 
 
 def test_dotted_name_sets_namespace_for_nested_types() -> None:
@@ -158,7 +151,7 @@ def test_dotted_name_sets_namespace_for_nested_types() -> None:
             namespace="ignored.ns",
         )
     )
-    assert result == FormatAnalysis("com.real.Order", set(), [])
+    assert result == FormatAnalysis("com.real.Order", [])
 
 
 def test_nested_record_is_not_external() -> None:
@@ -173,7 +166,6 @@ def test_nested_record_is_not_external() -> None:
             namespace="com.acme",
         )
     )
-    assert result.external_refs == set()
     assert result.errors == []
 
 
@@ -189,7 +181,7 @@ def test_external_unqualified_takes_namespace() -> None:
 
 def test_self_reference() -> None:
     result = run(rec("Order", [field("parent", ["null", "Order"])], namespace="com.acme"))
-    assert result == FormatAnalysis("com.acme.Order", set(), [])
+    assert result == FormatAnalysis("com.acme.Order", [])
 
 
 def test_forward_use() -> None:
@@ -203,7 +195,6 @@ def test_forward_use() -> None:
             namespace="com.acme",
         )
     )
-    assert result.external_refs == set()
     # fastavro stops at the forward use, and Schema Registry rejects it too.
     assert result.errors == ["Invalid Avro schema: type 'com.acme.Later' is used before it is defined"]
 
@@ -238,7 +229,7 @@ def test_unqualified_use_has_no_null_namespace_fallback() -> None:
         )
     )
     # No external reference either: the namespace message is the whole story (no D4 on top).
-    assert result == FormatAnalysis("com.acme.Order", set(), [nested_ns("Inner")])
+    assert result == FormatAnalysis("com.acme.Order", [nested_ns("Inner")])
 
 
 def test_qualified_use_is_not_the_null_namespace_type() -> None:
@@ -262,7 +253,7 @@ def test_qualified_use_is_not_the_null_namespace_type() -> None:
 )
 def test_nested_type_with_empty_namespace(nested: dict[str, Any]) -> None:
     result = run(rec("Order", [field("inner", nested), field("id", "string")], namespace="com.acme"))
-    assert result == FormatAnalysis("com.acme.Order", set(), [nested_ns("Inner")])
+    assert result == FormatAnalysis("com.acme.Order", [nested_ns("Inner")])
 
 
 @pytest.mark.parametrize("name", [".Inner", "Inner.", "a..B"])
@@ -293,7 +284,7 @@ def test_nested_type_with_a_namespace_that_is_not_a_string(namespace: Any, used:
     if used:
         fields.append(field("again", "Inner"))
     result = run(rec("Order", fields, namespace="com.acme"))
-    assert result == FormatAnalysis("com.acme.Order", set(), [nested_ns("Inner")])
+    assert result == FormatAnalysis("com.acme.Order", [nested_ns("Inner")])
 
 
 def test_wrapped_use_of_a_local_type_says_how_to_write_it() -> None:
@@ -325,13 +316,13 @@ def test_nested_types_in_one_union_reported_in_document_order() -> None:
 )
 def test_nested_type_with_a_namespace_is_fine(extra: dict[str, Any]) -> None:
     result = run(rec("Order", [field("inner", rec("Inner", [field("x", "string")], **extra))], namespace="com.acme"))
-    assert result == FormatAnalysis("com.acme.Order", set(), [])
+    assert result == FormatAnalysis("com.acme.Order", [])
 
 
 def test_nested_dotted_name_is_fine() -> None:
     result = run(rec("Order", [field("inner", rec("other.ns.Inner", [field("x", "string")], namespace=""))],
                      namespace="com.acme"))
-    assert result == FormatAnalysis("com.acme.Order", set(), [])
+    assert result == FormatAnalysis("com.acme.Order", [])
 
 
 def test_nested_types_without_namespace_reported_in_document_order() -> None:
@@ -351,7 +342,7 @@ def test_nested_types_without_namespace_reported_in_document_order() -> None:
         )
     )
     assert result == FormatAnalysis(
-        "com.acme.Order", set(), [nested_ns(n) for n in ("InArray", "Deep", "InMap", "InUnion")]
+        "com.acme.Order", [nested_ns(n) for n in ("InArray", "Deep", "InMap", "InUnion")]
     )
 
 
@@ -385,7 +376,7 @@ def test_defaults_are_not_type_names() -> None:
             namespace="com.acme",
         )
     )
-    assert result == FormatAnalysis("com.acme.Order", set(), [])
+    assert result == FormatAnalysis("com.acme.Order", [])
 
 
 def test_logical_type_and_inline_primitive_object() -> None:
@@ -399,7 +390,6 @@ def test_logical_type_and_inline_primitive_object() -> None:
             namespace="com.acme",
         )
     )
-    assert result.external_refs == set()
     assert result.errors == []
 
 
@@ -619,7 +609,7 @@ def test_name_that_fastavro_lets_through_is_invalid(name: Any) -> None:
     result = run(
         {"type": "record", "name": name, "namespace": "com.acme", "fields": [field("a", "com.acme.Address")]},
     )
-    assert result == FormatAnalysis(None, set(), [
+    assert result == FormatAnalysis(None, [
         messages.AVRO_UNDEFINED_TYPE.format(name="com.acme.Address"),
         'Invalid Avro schema: the record "name" must be a string',
     ])
@@ -630,7 +620,6 @@ def test_array_without_items_and_map_without_values(type_: dict[str, Any], entry
     # Nothing to walk into; fastavro reports the missing key.
     result = run(rec("Order", [field("x", type_)], namespace="com.acme"))
     assert result.expected_name == "com.acme.Order"
-    assert result.external_refs == set()
     assert result.errors == [f"Invalid Avro schema: a type is missing its '{entry}' entry"]
 
 
@@ -673,13 +662,11 @@ def test_nested_error_type_passes() -> None:
     result = run(rec("Reply", [field("e", _error_type())], namespace="t"))
     assert result.errors == []
     assert result.expected_name == "t.Reply"
-    assert result.external_refs == set()
 
 
 def test_nested_error_name_can_be_used_again() -> None:
     result = run(rec("Reply", [field("e", _error_type()), field("again", "Oops")], namespace="t"))
     assert result.errors == []
-    assert result.external_refs == set()
 
 
 def test_nested_error_fields_are_walked() -> None:
@@ -701,7 +688,7 @@ def test_nested_error_namespace_rules_apply() -> None:
 
 def test_top_level_error_unchanged() -> None:
     result = run({"type": "error", "name": "Oops", "namespace": "t", "fields": []})
-    assert result == FormatAnalysis(None, None, [messages.AVRO_TOP_LEVEL])
+    assert result == FormatAnalysis(None, [messages.AVRO_TOP_LEVEL])
 
 
 def _chars(name: str) -> str:

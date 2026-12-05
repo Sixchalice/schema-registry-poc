@@ -36,21 +36,19 @@ def test_valid() -> None:
     result = run(
         {"$schema": D7, "title": "com.acme.Order", "type": "object", "properties": {"id": {"type": "string"}}}
     )
-    assert result == FormatAnalysis(expected_name="com.acme.Order", external_refs=set(), errors=[])
+    assert result == FormatAnalysis(expected_name="com.acme.Order", errors=[])
 
 
 def test_not_json() -> None:
     result = analyse("{not json", cfg)
     assert len(result.errors) == 1
     assert result.errors[0].startswith("Schema is not valid JSON: ")
-    assert result.external_refs is None
     assert result.expected_name is None
 
 
 def test_top_level_array() -> None:
     result = run([1])
     assert result.errors == [TOP_LEVEL]
-    assert result.external_refs is None
     assert result.expected_name is None
 
 
@@ -137,7 +135,6 @@ def test_internal_refs_ignored() -> None:
             },
         )
     )
-    assert result.external_refs == set()
     assert result.errors == []
 
 
@@ -169,7 +166,6 @@ def test_ref_in_nested_positions() -> None:
 
 def test_property_named_ref() -> None:
     result = run(schema(properties={"$ref": {"type": "string"}}))
-    assert result.external_refs == set()
     assert result.errors == []
 
 
@@ -182,7 +178,6 @@ def test_ref_inside_enum_or_default_ignored() -> None:
             }
         )
     )
-    assert result.external_refs == set()
     assert result.errors == []
 
 
@@ -194,7 +189,6 @@ def test_ref_under_dependencies_is_collected() -> None:
 
 def test_non_string_ref_is_not_a_reference() -> None:
     result = run(schema(properties={"a": {"$ref": 5}}))
-    assert result.external_refs == set()
     assert len(result.errors) == 1
     assert result.errors[0].startswith("Invalid JSON schema: ")
 
@@ -237,14 +231,12 @@ def test_depth_at_limit_passes_the_depth_check() -> None:
 def test_depth_above_limit_is_an_error() -> None:
     result = analyse(nested(65), cfg)
     assert result.errors == TOO_DEEP
-    assert result.external_refs is None
 
 
 def test_parser_recursion_is_too_deep() -> None:
     # json.loads raises RecursionError, not ValueError, at about 1000 levels.
     result = analyse(nested(5000), cfg)
     assert result.errors == TOO_DEEP
-    assert result.external_refs is None
 
 
 def test_configured_limit_is_used() -> None:
@@ -265,16 +257,12 @@ def test_several_errors() -> None:
 
 def test_empty_ref_is_internal() -> None:
     # "" is a same-document reference, like "#".
-    assert run(schema(properties={"a": {"$ref": ""}})).external_refs == set()
+    assert run(schema(properties={"a": {"$ref": ""}})).errors == []
 
 
 def test_property_named_like_data_keyword_is_walked() -> None:
     result = run(schema(properties={"default": {"$ref": "x.json"}, "enum": {"$ref": "y.json"}}))
     assert result.errors == [messages.JSON_REF_EXTERNAL.format(paths="'/properties/default/$ref', '/properties/enum/$ref'")]
-
-
-def refs_of(d: Any) -> set[str] | None:
-    return run(d).external_refs
 
 
 def test_relative_ref_under_id_resolves_to_absolute() -> None:
@@ -289,7 +277,6 @@ def test_ref_to_own_id_with_fragment_is_internal() -> None:
     result = run(schema(**{"$id": "https://acme.example/o5b.json",
                            "definitions": {"x": {"type": "string"}},
                            "properties": {"x": {"$ref": "https://acme.example/o5b.json#/definitions/x"}}}))
-    assert result.external_refs == set()
 
 
 def test_fragment_only_root_id_keeps_the_empty_base() -> None:
@@ -329,15 +316,14 @@ def test_json_too_deep_still_reported_above_the_configured_limit() -> None:
 def test_malformed_id_is_an_error() -> None:
     bad = "Invalid JSON schema: the $id 'http://[x' is not a valid URI"
     root = run(schema(**{"$id": "http://[x", "properties": {"a": {"$ref": "a.json"}}}))
-    assert root.errors == [bad] and root.external_refs is None
+    assert root.errors == [bad]
     draft04 = run(schema(**{"$schema": "http://json-schema.org/draft-04/schema#", "id": "http://[x"}))
-    assert draft04.errors == [bad.replace("$id", "id")] and draft04.external_refs is None
+    assert draft04.errors == [bad.replace("$id", "id")]
 
 
 def test_malformed_ref_is_an_error() -> None:
     result = run(schema(properties={"a": {"$ref": "http://[x"}}))
     assert result.errors == ["Invalid JSON schema: the $ref 'http://[x' is not a valid URI"]
-    assert result.external_refs is None
 
 
 ROOT = "https://acme.example/o.json"
@@ -374,7 +360,6 @@ def test_nested_id_shapes_are_rule_errors(shape: str) -> None:
     d, path = NESTED_ID_SHAPES[shape]
     result = run(d)
     assert nested_id(f"'{path}'") in result.errors
-    assert result.external_refs is None
 
 
 @pytest.mark.parametrize("shape", NESTED_ID_SHAPES)
@@ -395,7 +380,6 @@ def test_nested_schema_keyword_is_an_error() -> None:
                                "t": {"$id": "https://acme.example/sub/", "$ref": "a.json"}}}}}))
     assert result.errors == [nested_id("'/properties/p/properties/t'"),
                              messages.JSON_NESTED_SCHEMA.format(paths="'/properties/p'")]
-    assert result.external_refs is None
 
 
 def test_nested_id_under_unknown_keyword_is_an_error() -> None:
@@ -417,7 +401,6 @@ def test_long_nested_id_chain_is_one_error_and_fast() -> None:
     assert len(result.errors) == 1
     assert result.errors[0].startswith("Only the top level of a JSON schema may have \"$id\". Remove it from '/")
     assert f"' and {total - 3} more." in result.errors[0]
-    assert result.external_refs is None
 
 
 def test_more_than_three_paths_are_summarised() -> None:
@@ -445,7 +428,6 @@ def test_root_id_beside_root_ref_up_to_draft07_is_an_error(draft: str) -> None:
     keyword = "id" if draft == DRAFT_04 else "$id"
     d = schema(**{"$schema": draft, keyword: ROOT, "$ref": "#/definitions/O", "definitions": {"O": {"type": "object"}}})
     assert run(d).errors == [messages.JSON_ROOT_ID_WITH_REF.format(kw=keyword)]
-    assert run(d).external_refs is None
 
 
 def test_root_id_beside_root_ref_in_2020_12_is_fine() -> None:
@@ -460,7 +442,6 @@ def test_keyword_names_as_property_names_or_data_are_not_flagged() -> None:
         "enum": [{"$id": "x", "$schema": "y"}], "examples": [{"$id": "x", "$schema": "y"}],
     }))
     assert result.errors == []
-    assert result.external_refs == set()
 
 
 def test_only_the_drafts_own_id_keyword_is_flagged() -> None:
@@ -473,7 +454,6 @@ def test_only_the_drafts_own_id_keyword_is_flagged() -> None:
 
 def test_rule_errors_skip_reference_checks() -> None:
     nested = run(schema(properties={"p": {"$id": "x/"}, "q": {"$ref": "other.json"}}))
-    assert nested.external_refs is None
     assert not any(e.startswith('A "$ref" points outside') for e in nested.errors)
     missing = run({"title": "a.B", "type": "object", "properties": {"q": {"$ref": "other.json"}}})
     assert missing.errors == [messages.JSON_SCHEMA_MISSING, messages.JSON_REF_EXTERNAL.format(paths="'/properties/q/$ref'")]
@@ -506,10 +486,8 @@ def test_root_id_with_a_fragment_is_an_error() -> None:
     expected = messages.JSON_ROOT_ID_FRAGMENT.format(kw="$id", value=frag)
     result = run(schema(**{"$id": frag, "properties": {"a": {"$ref": "a.json"}}}))
     assert result.errors == [expected]
-    assert result.external_refs is None
     draft04 = run(schema(**{"$schema": DRAFT_04, "id": frag}))
     assert draft04.errors == [expected.replace('"$id"', '"id"')]
-    assert draft04.external_refs is None
 
 
 def test_root_id_fragment_rule_leaves_other_ids_alone() -> None:
@@ -549,7 +527,6 @@ def test_schema_shaped_at_limit_items(draft: str) -> None:
     # 360 frames for the producer's own stack, so the chain passes cleanly.
     result = analyse(_items_chain(draft, 64), cfg)
     assert result.errors == []
-    assert result.external_refs == set()
 
 
 def test_items_chain_at_the_old_limit_is_too_deep() -> None:
@@ -593,7 +570,6 @@ A_DIFFERS = messages.JSON_REF_CLIENTS_DIFFER.format(paths=A_PATH)
 def test_dangling_pointer_is_an_error(with_id: bool) -> None:
     result = run(ref_schema("#/definitions/missing", with_id))
     assert result.errors == [messages.JSON_REF_NOT_FOUND.format(paths=A_PATH)]
-    assert result.external_refs == set()
 
 
 def test_list_index_out_of_range_is_an_error() -> None:
@@ -605,7 +581,6 @@ def test_list_index_out_of_range_is_an_error() -> None:
 def test_self_url_is_an_error(ref: str) -> None:
     result = run(ref_schema(ref))
     assert result.errors == [messages.JSON_REF_SELF_URL.format(kw="$id", paths=A_PATH)]
-    assert result.external_refs == set()
 
 
 def test_self_url_under_draft_04_names_id() -> None:
@@ -672,7 +647,6 @@ def test_self_url_is_internal_under_2019_and_2020(draft: str, ref: str) -> None:
     # The registry accepts these under 2019-09 and 2020-12 (checked on :18081); it rejects them under 04 to 07.
     result = run(defs_ref_schema(draft, ref))
     assert result.errors == []
-    assert result.external_refs == set()
 
 
 @pytest.mark.parametrize("draft", [D2019, D2020])

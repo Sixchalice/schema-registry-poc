@@ -32,38 +32,14 @@ _NOT_FOUND = re.compile(r"(.+): File not found\.")
 
 def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
     """Steps 1 to 10 of spec 5.3."""
-    referenced: dict[str, str] = {}
-    # Step 3 (security), before anything is written.
-    for path, text in referenced.items():
-        if not _is_safe_path(path):
-            return FormatAnalysis(None, None, [messages.PROTO_IMPORT_PATH.format(x=path)])
-        if not isinstance(text, str):
-            return FormatAnalysis(
-                None, None, [messages.INTERNAL_ERROR.format(err=f"{path}: {type(text).__name__} is not text")]
-            )
     try:
         main_bytes = schema_text.encode("utf-8")
     except UnicodeEncodeError as e:
-        return FormatAnalysis(None, None, [messages.PROTO_INVALID.format(err=e)])
-    files: dict[str, bytes] = {}
-    for path, text in referenced.items():
-        try:
-            files[path] = text.encode("utf-8")
-        except UnicodeEncodeError as e:
-            return FormatAnalysis(None, None, [messages.PROTO_INVALID.format(err=f"{path}: {e}")])
+        return FormatAnalysis(None, [messages.PROTO_INVALID.format(err=e)])
 
-    # Step 1
+    # Steps 1 and 2
     with tempfile.TemporaryDirectory() as tmp:
-        # Steps 2 and 3. Exclusive creation: a reference cannot replace the main file or clash with a directory.
         Path(tmp, _MAIN).write_bytes(main_bytes)
-        for path, data in files.items():
-            target = Path(tmp, path)
-            try:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with target.open("xb") as f:
-                    f.write(data)
-            except OSError:
-                return FormatAnalysis(None, None, [messages.PROTO_IMPORT_PATH.format(x=path)])
 
         # Step 4
         command = [
@@ -82,13 +58,13 @@ def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
                 errors="replace", timeout=config.protoc_timeout_seconds, check=False,
             )
         except subprocess.TimeoutExpired:
-            return FormatAnalysis(None, None, [messages.PROTO_TIMEOUT.format(seconds=config.protoc_timeout_seconds)])
+            return FormatAnalysis(None, [messages.PROTO_TIMEOUT.format(seconds=config.protoc_timeout_seconds)])
         except OSError as e:
-            return FormatAnalysis(None, None, [messages.INTERNAL_ERROR.format(err=e)])
+            return FormatAnalysis(None, [messages.INTERNAL_ERROR.format(err=e)])
 
         # Step 5
         if completed.returncode != 0:
-            return _failure(schema_text, referenced, completed, tmp, config)
+            return _failure(schema_text, completed, tmp, config)
 
         # Step 6
         try:
@@ -96,13 +72,11 @@ def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
                 Path(tmp, _DESCRIPTOR_SET).read_bytes()
             )
         except (OSError, DecodeError) as e:
-            return FormatAnalysis(None, None, [messages.INTERNAL_ERROR.format(err=e)])
+            return FormatAnalysis(None, [messages.INTERNAL_ERROR.format(err=e)])
 
     main = next((f for f in descriptor_set.file if f.name == _MAIN), None)
     if main is None:
-        return FormatAnalysis(
-            None, None, [messages.INTERNAL_ERROR.format(err=f"protoc output has no {_MAIN}")]
-        )
+        return FormatAnalysis(None, [messages.INTERNAL_ERROR.format(err=f"protoc output has no {_MAIN}")])
 
     # Steps 7 to 9
     errors: list[str] = []
@@ -114,8 +88,13 @@ def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
     # Step 9a: proto2 groups. The registry's parser drops group fields from its descriptor.
     errors.extend(_group_errors(main))
 
-    # Step 10
-    return FormatAnalysis(expected_name, set(main.dependency) - config.builtin_proto_imports, errors)
+    # Step 10: only the built-in files can be imported; a schema cannot import another Schema.
+    errors.extend(_import_errors(set(main.dependency) - config.builtin_proto_imports))
+    return FormatAnalysis(expected_name, errors)
+
+
+def _import_errors(paths: set[str]) -> list[str]:
+    return [messages.PROTO_IMPORT_NOT_ALLOWED.format(x=path) for path in sorted(paths)]
 
 
 def _group_errors(main: descriptor_pb2.FileDescriptorProto) -> list[str]:
@@ -137,43 +116,25 @@ def _group_errors(main: descriptor_pb2.FileDescriptorProto) -> list[str]:
     return found
 
 
-def _is_safe_path(path: object) -> bool:
-    """A relative path that stays inside the directory it is written to."""
-    return (
-        isinstance(path, str)
-        and path != ""
-        and not path.startswith("/")
-        and not os.path.isabs(path)
-        and "\\" not in path
-        and "\0" not in path
-        and ".." not in path.split("/")
-    )
-
-
 def _failure(
     schema_text: str,
-    referenced: dict[str, str],
     completed: subprocess.CompletedProcess[str],
     tmp: str,
     config: ValidatorConfig,
 ) -> FormatAnalysis:
-    """Result for a non-zero protoc exit. A missing import of the schema itself is left to stage D4.
-
-    Any other failure means the text could not be analysed: external_refs is None, so
-    D4/D5 are skipped (spec section 4, stage B).
-    """
-    imports = _imports(schema_text)
+    """Result for a non-zero protoc exit. When protoc failed only because the schema imports files
+    that are not built in, the result is one import error per such file, not protoc's text."""
+    disallowed = _imports(schema_text) - config.builtin_proto_imports
     lines = completed.stderr.splitlines()
     missing = {m.group(1) for line in lines if (m := _NOT_FOUND.fullmatch(line))}
-    # Stage D4 only names the schema's own imports, so a file missing further down is reported here.
-    if missing and missing <= imports and not missing & referenced.keys():
-        return FormatAnalysis(None, imports - config.builtin_proto_imports, [])
+    if missing and missing <= disallowed:
+        return FormatAnalysis(None, _import_errors(disallowed))
     error = _clean_stderr(lines, tmp)
     if not error:
         # A crash or a signal: there is nothing to show as a schema error.
-        return FormatAnalysis(None, None, [messages.INTERNAL_ERROR.format(
+        return FormatAnalysis(None, [messages.INTERNAL_ERROR.format(
             err=f"protoc exited with code {completed.returncode} and no message")])
-    return FormatAnalysis(None, None, [messages.PROTO_INVALID.format(err=error)])
+    return FormatAnalysis(None, [messages.PROTO_INVALID.format(err=error)])
 
 
 def _imports(schema_text: str) -> set[str]:

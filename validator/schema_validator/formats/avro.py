@@ -35,15 +35,15 @@ def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
     try:
         schema = json.loads(schema_text)
     except RecursionError:
-        return FormatAnalysis(None, None, [messages.SCHEMA_TOO_DEEP.format(max=config.max_nesting_depth)])
+        return FormatAnalysis(None, [messages.SCHEMA_TOO_DEEP.format(max=config.max_nesting_depth)])
     except ValueError as e:
-        return FormatAnalysis(None, None, [messages.NOT_JSON.format(err=e)])
+        return FormatAnalysis(None, [messages.NOT_JSON.format(err=e)])
     if json_depth(schema, config.max_nesting_depth) > config.max_nesting_depth:
-        return FormatAnalysis(None, None, [messages.SCHEMA_TOO_DEEP.format(max=config.max_nesting_depth)])
+        return FormatAnalysis(None, [messages.SCHEMA_TOO_DEEP.format(max=config.max_nesting_depth)])
 
     # Step 2
     if not isinstance(schema, dict) or not isinstance(schema.get("type"), str) or schema["type"] not in _NAMED_TYPES:
-        return FormatAnalysis(None, None, [messages.AVRO_TOP_LEVEL])
+        return FormatAnalysis(None, [messages.AVRO_TOP_LEVEL])
 
     errors: list[str] = []
     expected_name: str | None = None
@@ -90,7 +90,7 @@ def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
             and not named[name].get("symbols")
         )
 
-    return FormatAnalysis(expected_name, set(), errors)
+    return FormatAnalysis(expected_name, errors)
 
 
 def _own_namespace(named_type: dict[str, Any], enclosing: str | None) -> str | None:
