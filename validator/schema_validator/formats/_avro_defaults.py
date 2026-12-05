@@ -50,8 +50,8 @@ def default_errors(parsed: dict[str, Any], named: Mapping[str, Any]) -> list[str
 
     `parsed` is fastavro's `parse_schema` output for the submitted text: its names are full
     names, and a later use of a named type is its full-name string, so only the records the
-    text defines inline are walked. `named` holds every named type (the references' too),
-    which is how a name string is checked.
+    text defines inline are walked. `named` holds every named type the text
+    defines, which is how a name string is checked.
     """
     errors: list[str] = []
     for record in _records(parsed):
