@@ -43,21 +43,11 @@ DEFAULT_BUILTIN_PROTO_IMPORTS: frozenset[str] = frozenset(
 
 
 @dataclass(frozen=True)
-class ReferenceInput:
-    schema_name: str
-    # AVRO: must equal schema_name. PROTOBUF: ignored. JSON: required.
-    ref_string: str | None = None
-    # The version the user picked. None exists only so stage A can report it.
-    version: int | None = None
-
-
-@dataclass(frozen=True)
 class ValidationRequest:
     name: str
     schema_type: str
     schema: str
     compatibility: str
-    references: list[ReferenceInput]
     previous_name: str | None
     existing_names: list[str]
 
@@ -81,8 +71,6 @@ class ValidatorConfig(BaseSettings):
     total_timeout_seconds: float = Field(30, gt=0, allow_inf_nan=False)
     max_schema_bytes: int = Field(100_000, ge=1)
     max_nesting_depth: int = Field(64, ge=1)
-    # Levels below a referenced row's own schema (which is level 0).
-    max_reference_depth: int = Field(20, ge=1)
     max_response_bytes: int = Field(5_000_000, ge=1)
     protoc_timeout_seconds: float = Field(10, gt=0, allow_inf_nan=False)
     # Must be a real Python interpreter; sys.executable is not one under uWSGI.
@@ -100,7 +88,3 @@ class FormatAnalysis:
     # Messages for a schema that passes: the validator adds them first, before its own warnings.
     warnings: list[str] = field(default_factory=list)
 
-
-def proto_import_path(schema_name: str) -> str:
-    """'com.acme.Address' -> 'com/acme/Address.proto'."""
-    return schema_name.replace(".", "/") + ".proto"

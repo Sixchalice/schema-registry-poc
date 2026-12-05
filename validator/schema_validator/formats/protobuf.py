@@ -30,8 +30,9 @@ _IMPORT = re.compile(r'\bimport\s+(?:(?:public|weak)\s+)?(?:"([^"\n]*)"|\'([^\'\
 _NOT_FOUND = re.compile(r"(.+): File not found\.")
 
 
-def analyse(schema_text: str, referenced: dict[str, str], config: ValidatorConfig) -> FormatAnalysis:
-    """Steps 1 to 10 of spec 5.3. `referenced` maps import paths to schema texts (direct and transitive)."""
+def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
+    """Steps 1 to 10 of spec 5.3."""
+    referenced: dict[str, str] = {}
     # Step 3 (security), before anything is written.
     for path, text in referenced.items():
         if not _is_safe_path(path):

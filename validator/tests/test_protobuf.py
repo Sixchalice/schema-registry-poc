@@ -17,11 +17,10 @@ from schema_validator.models import DEFAULT_BUILTIN_PROTO_IMPORTS, FormatAnalysi
 P = 'syntax = "proto3";\npackage com.acme;\n'
 NO_PACKAGE = ['Protobuf schema needs a package, for example "package com.team.domain;".']
 TIMEOUT = [messages.PROTO_TIMEOUT.format(seconds=10)]
-ADDRESS = P + "message Address { string street = 1; }"
 
 
-def run(text: str, referenced: dict[Any, Any] | None = None) -> FormatAnalysis:
-    return analyse(text, {} if referenced is None else referenced, ValidatorConfig())
+def run(text: str) -> FormatAnalysis:
+    return analyse(text, ValidatorConfig())
 
 
 def message_count(n: int) -> list[str]:
@@ -117,51 +116,9 @@ def test_every_builtin_compiles() -> None:
         assert result == FormatAnalysis("com.acme.M", set(), []), path
 
 
-def test_reference() -> None:
-    result = run(
-        P + 'import "com/acme/Address.proto";\nmessage Customer { Address address = 1; }',
-        {"com/acme/Address.proto": ADDRESS},
-    )
-    assert result == FormatAnalysis("com.acme.Customer", {"com/acme/Address.proto"}, [])
-
-
-def test_transitive_reference() -> None:
-    b = 'syntax = "proto3";\npackage a;\nimport "a/C.proto";\nmessage B { C c = 1; }'
-    c = 'syntax = "proto3";\npackage a;\nmessage C { string x = 1; }'
-    result = run(
-        P + 'import "a/B.proto";\nmessage Order { a.B b = 1; }',
-        {"a/B.proto": b, "a/C.proto": c},
-    )
-    assert result == FormatAnalysis("com.acme.Order", {"a/B.proto"}, [])
-
-
 def test_missing_import_left_to_stage_d() -> None:
     result = run(P + 'import "com/acme/Address.proto";\nmessage Customer { Address address = 1; }')
     assert result == FormatAnalysis(None, {"com/acme/Address.proto"}, [])
-
-
-B_IMPORTS_C = 'syntax = "proto3";\npackage a;\nimport "a/C.proto";\nmessage B { C c = 1; }'
-
-
-def test_missing_transitive_import_is_invalid() -> None:
-    result = run(P + 'import "a/B.proto";\nmessage Order { a.B b = 1; }', {"a/B.proto": B_IMPORTS_C})
-    assert result.expected_name is None
-    assert result.external_refs is None
-    assert len(result.errors) == 1
-    assert result.errors[0].startswith("Invalid Protobuf schema: ")
-    assert "a/C.proto" in result.errors[0]
-
-
-def test_missing_own_and_transitive_imports_is_invalid() -> None:
-    result = run(
-        P + 'import "x/Y.proto";\nimport "a/B.proto";\nmessage Order { a.B b = 1; x.Y y = 2; }',
-        {"a/B.proto": B_IMPORTS_C},
-    )
-    assert result.expected_name is None
-    assert result.external_refs is None
-    assert len(result.errors) == 1
-    assert result.errors[0].startswith("Invalid Protobuf schema: ")
-    assert "a/C.proto" in result.errors[0]
 
 
 def test_commented_import_ignored() -> None:
@@ -194,60 +151,6 @@ def test_non_builtin_google_import_is_external() -> None:
     assert result.errors == []
 
 
-def test_error_in_referenced_file_is_invalid() -> None:
-    result = run(
-        P + 'import "com/acme/Address.proto";\nmessage Customer { Address address = 1; }',
-        {"com/acme/Address.proto": P + "message Address { strin x = 1 }"},
-    )
-    assert result.expected_name is None
-    assert result.external_refs is None
-    assert len(result.errors) == 1
-    assert result.errors[0].startswith("Invalid Protobuf schema: ")
-    assert "com/acme/Address.proto:" in result.errors[0]
-
-
-@pytest.mark.parametrize("key", ["/etc/x.proto", "../x.proto", "a/../../x.proto", "a\\b.proto", "", "a\0.proto"])
-def test_unsafe_reference_paths(
-    key: str, tmp_path: Path, temp_dirs: list[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def no_protoc(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("protoc must not run")
-
-    monkeypatch.setattr(subprocess, "run", no_protoc)
-    result = run(
-        P + 'import "com/acme/Address.proto";\nmessage Customer { Address address = 1; }',
-        {"com/acme/Address.proto": ADDRESS, key: ADDRESS},
-    )
-    assert result == FormatAnalysis(None, None, [f"Invalid import path '{key}'."])
-    # Every temp directory lives in tmp_path and is gone, so nothing else may remain there.
-    assert list(tmp_path.iterdir()) == []
-    assert not Path("/etc/x.proto").exists()
-
-
-def test_reference_key_not_a_string() -> None:
-    result = run(P + "message M { string a = 1; }", {42: ADDRESS})
-    assert result == FormatAnalysis(None, None, ["Invalid import path '42'."])
-
-
-def test_reference_paths_that_cannot_be_written() -> None:
-    result = run(P + "message M { string a = 1; }", {"a": ADDRESS, "a/b.proto": ADDRESS})
-    assert result == FormatAnalysis(None, None, ["Invalid import path 'a/b.proto'."])
-
-
-def test_reference_text_not_a_string() -> None:
-    result = run(P + "message M { string a = 1; }", {"a/B.proto": None})
-    assert result.expected_name is None
-    assert result.external_refs is None
-    assert len(result.errors) == 1
-    assert result.errors[0].startswith("Internal validator error: ")
-
-
-@pytest.mark.parametrize("key", ["__main__.proto", "__main__.proto/x.proto"])
-def test_reference_colliding_with_the_main_file(key: str) -> None:
-    result = run(P + "message M { string a = 1; }", {key: ADDRESS})
-    assert result == FormatAnalysis(None, None, [f"Invalid import path '{key}'."])
-
-
 def test_nul_in_schema_text() -> None:
     result = run(P + "message M { string\0 a = 1; }")
     assert result.expected_name is None
@@ -261,13 +164,6 @@ def test_text_not_encodable() -> None:
     assert result.external_refs is None
     assert len(result.errors) == 1
     assert result.errors[0].startswith("Invalid Protobuf schema: ")
-
-
-def test_reference_text_not_encodable() -> None:
-    result = run(P + "message M { string a = 1; }", {"a/B.proto": "// \udcff"})
-    assert result.external_refs is None
-    assert len(result.errors) == 1
-    assert result.errors[0].startswith("Invalid Protobuf schema: a/B.proto: ")
 
 
 def test_warnings_do_not_fail() -> None:
@@ -376,7 +272,7 @@ def test_protobuf_nesting_limit_is_protocs() -> None:
 def test_unclosed_comments_are_fast_and_short() -> None:
     text = 'syntax = "proto3";\npackage a.b;\nmessage M { int32 x = 1; }\n' + "/* " * 160000
     started = time.monotonic()
-    result = analyse(text, {}, ValidatorConfig())
+    result = analyse(text, ValidatorConfig())
     assert time.monotonic() - started < 10
     assert len(result.errors) == 1 and result.errors[0].startswith("Invalid Protobuf schema: ")
     assert len(result.errors[0]) <= len("Invalid Protobuf schema: ") + 1000
@@ -399,7 +295,7 @@ def test_unclosed_escaped_strings_are_fast(quote: str) -> None:
     assert _imports(text) == {"a/b.proto"}
     assert time.monotonic() - started < 1
     started = time.monotonic()
-    result = analyse(text, {}, ValidatorConfig())
+    result = analyse(text, ValidatorConfig())
     assert time.monotonic() - started < 10
     assert len(result.errors) == 1 and result.errors[0].startswith("Invalid Protobuf schema: ")
     assert result.external_refs is None
@@ -433,20 +329,21 @@ def test_shorten() -> None:
 
 
 def test_main_file_name_is_your_schema() -> None:
+    # google/protobuf/api.proto imports source_context.proto, which the schema does not import itself.
     result = run(
-        P.replace("com.acme", "aud.o") + 'import "aud/q/Wrap.proto";\nmessage O { aud.p.Geo g = 1; }',
-        {"aud/q/Wrap.proto": 'syntax = "proto3";\npackage aud.q;\nimport "aud/p/Geo.proto";\nmessage Wrap { aud.p.Geo g = 1; }',
-         "aud/p/Geo.proto": 'syntax = "proto3";\npackage aud.p;\nmessage Geo { string a = 1; }'},
+        P.replace("com.acme", "aud.o")
+        + 'import "google/protobuf/api.proto";\nmessage O { google.protobuf.SourceContext g = 1; }'
     )
     assert result.errors == [
-        'Invalid Protobuf schema: 4:13: "aud.p.Geo" seems to be defined in "aud/p/Geo.proto", '
-        "which is not imported by your schema.  To use it here, please add the necessary import."
+        'Invalid Protobuf schema: 4:13: "google.protobuf.SourceContext" seems to be defined in '
+        '"google/protobuf/source_context.proto", which is not imported by your schema.  '
+        "To use it here, please add the necessary import."
     ]
 
 
 def test_python_executable_is_configurable() -> None:
     config = ValidatorConfig(python_executable="/nonexistent/python")
-    result = analyse(P + "message M { string a = 1; }", {}, config)
+    result = analyse(P + "message M { string a = 1; }", config)
     assert result.external_refs is None
     assert len(result.errors) == 1
     assert result.errors[0].startswith("Internal validator error: ")
@@ -458,7 +355,7 @@ def test_protoc_timeout_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None
         raise subprocess.TimeoutExpired(args[0], 2.5)
 
     monkeypatch.setattr(subprocess, "run", slow)
-    result = analyse(P + "message M { string a = 1; }", {}, ValidatorConfig(protoc_timeout_seconds=2.5))
+    result = analyse(P + "message M { string a = 1; }", ValidatorConfig(protoc_timeout_seconds=2.5))
     assert result.errors == [messages.PROTO_TIMEOUT.format(seconds=2.5)]
     assert result.errors[0].endswith("did not finish in 2.5 seconds.")
 

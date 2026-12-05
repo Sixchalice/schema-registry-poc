@@ -7,7 +7,7 @@ import socket
 import threading
 import time
 import urllib.parse
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -21,19 +21,11 @@ from schema_validator.models import ValidatorConfig
 
 
 @dataclass(frozen=True)
-class SrReference:
-    name: str
-    subject: str
-    version: int
-
-
-@dataclass(frozen=True)
 class SchemaVersion:
     subject: str
     version: int
     schema_type: str
     schema: str
-    references: tuple[SrReference, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -75,10 +67,6 @@ class SchemaRegistryClient(Protocol):
         """Latest version of the subject, or None on 404."""
         ...
 
-    def get_version(self, subject: str, version: int) -> SchemaVersion | None:
-        """A specific version, or None on 404."""
-        ...
-
     def get_compatibility_level(self, subject: str) -> str: ...
 
     def get_mode(self, subject: str) -> str:
@@ -90,7 +78,6 @@ class SchemaRegistryClient(Protocol):
         subject: str,
         schema: str,
         schema_type: str,
-        references: Sequence[SrReference],
     ) -> CompatibilityVerdict: ...
 
     def registered_version(
@@ -98,9 +85,8 @@ class SchemaRegistryClient(Protocol):
         subject: str,
         schema: str,
         schema_type: str,
-        references: Sequence[SrReference],
     ) -> int | None:
-        """The version of the subject that holds this schema with these references, or None."""
+        """The version of the subject that holds this schema, or None."""
         ...
 
 
@@ -174,9 +160,6 @@ class HttpSchemaRegistryClient:
     def get_latest(self, subject: str) -> SchemaVersion | None:
         return self._get_version("/subjects/{s}/versions/latest", subject)
 
-    def get_version(self, subject: str, version: int) -> SchemaVersion | None:
-        return self._get_version(f"/subjects/{{s}}/versions/{version}", subject)
-
     def get_compatibility_level(self, subject: str) -> str:
         path = "/config/{s}?defaultToGlobal=true"
         body = self._call("GET", path, subject)
@@ -198,9 +181,8 @@ class HttpSchemaRegistryClient:
         subject: str,
         schema: str,
         schema_type: str,
-        references: Sequence[SrReference],
     ) -> CompatibilityVerdict:
-        request = _schema_request(schema, schema_type, references)
+        request = _schema_request(schema, schema_type)
         path = "/compatibility/subjects/{s}/versions?verbose=true"
         body = self._call("POST", path, subject, request)
         if not isinstance(body, dict):
@@ -219,9 +201,8 @@ class HttpSchemaRegistryClient:
         subject: str,
         schema: str,
         schema_type: str,
-        references: Sequence[SrReference],
     ) -> int | None:
-        request = _schema_request(schema, schema_type, references)
+        request = _schema_request(schema, schema_type)
         path = "/subjects/{s}"
         body = self._call("POST", path, subject, request, not_found_ok=True,
                           not_found_codes=_LOOKUP_NOT_FOUND_CODES)
@@ -326,13 +307,8 @@ class HttpSchemaRegistryClient:
                 response.close()
 
 
-def _schema_request(schema: str, schema_type: str, references: Sequence[SrReference]) -> dict[str, object]:
-    request: dict[str, object] = {"schema": schema, "schemaType": schema_type}
-    if references:
-        request["references"] = [
-            {"name": r.name, "subject": r.subject, "version": r.version} for r in references
-        ]
-    return request
+def _schema_request(schema: str, schema_type: str) -> dict[str, object]:
+    return {"schema": schema, "schemaType": schema_type}
 
 
 def _is_int(value: object) -> bool:
@@ -521,17 +497,8 @@ def _parse_version(body: object) -> SchemaVersion | None:
     version = body.get("version")
     schema = body.get("schema")
     schema_type = body.get("schemaType", "AVRO")
-    raw_refs = body.get("references", [])
     if (not isinstance(subject, str) or not _is_int(version) or not isinstance(schema, str)
-            or not isinstance(schema_type, str) or not isinstance(raw_refs, list)
+            or not isinstance(schema_type, str)
             or ("id" in body and not _is_int(body["id"]))):
         return None
-    refs = []
-    for ref in raw_refs:
-        if not isinstance(ref, dict):
-            return None
-        name, ref_subject, ref_version = ref.get("name"), ref.get("subject"), ref.get("version")
-        if not isinstance(name, str) or not isinstance(ref_subject, str) or not _is_int(ref_version):
-            return None
-        refs.append(SrReference(name, ref_subject, ref_version))
-    return SchemaVersion(subject, version, schema_type, schema, tuple(refs))
+    return SchemaVersion(subject, version, schema_type, schema)

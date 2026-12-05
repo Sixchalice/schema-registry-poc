@@ -29,8 +29,9 @@ _WALK_NAMED_TYPES = _NAMED_TYPES | {"error"}
 _NAME_PARTS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 
 
-def analyse(schema_text: str, referenced: dict[str, str], config: ValidatorConfig) -> FormatAnalysis:
-    """Steps 1 to 8 of spec 5.1. `referenced` maps reference names to schema texts, in dependency order."""
+def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
+    """Steps 1 to 9 of spec 5.1."""
+    referenced: dict[str, str] = {}
     # Step 1
     try:
         schema = json.loads(schema_text)

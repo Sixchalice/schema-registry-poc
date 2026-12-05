@@ -4,20 +4,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from schema_validator import messages
-from schema_validator.models import (
-    COMPATIBILITY_LEVELS,
-    SCHEMA_TYPES,
-    ReferenceInput,
-    ValidationRequest,
-    ValidatorConfig,
-)
+from schema_validator.models import COMPATIBILITY_LEVELS, SCHEMA_TYPES, ValidationRequest, ValidatorConfig
 
 
 @dataclass(frozen=True)
 class InputCheck:
     errors: list[str]
     fatal: bool  # A1 or A2 failed: the pipeline returns immediately
-    references_ok: bool  # False when A5 failed: the pipeline skips stage D
 
 
 def check_input(request: ValidationRequest, config: ValidatorConfig) -> InputCheck:
@@ -52,69 +45,11 @@ def check_input(request: ValidationRequest, config: ValidatorConfig) -> InputChe
     if not _name_is_valid(request.name):
         errors.append(messages.NAME_INVALID)
 
-    # A5
-    reference_errors = _reference_errors(request.name, request.schema_type, request.references)
-    errors.extend(reference_errors)
-
-    return InputCheck(errors=errors, fatal=fatal, references_ok=not reference_errors)
+    return InputCheck(errors=errors, fatal=fatal)
 
 
 def _name_is_valid(name: str) -> bool:
     return bool(name) and not any(c.isspace() for c in name) and not name.startswith(":")
-
-
-def _effective_ref_string(schema_type: str, ref: ReferenceInput) -> str | None:
-    """The ref_string that will be sent to the registry, or None if it is not compared.
-
-    PROTOBUF derives it from schema_name, so the schema_name comparison already
-    covers it. AVRO and JSON (and an unsupported type) use the given value; a missing
-    one (None or "") is not compared. AVRO gets A5 for it, JSON gets D6 in stage D.
-    """
-    if schema_type == "PROTOBUF":
-        return None
-    return ref.ref_string or None
-
-
-def _reference_errors(
-    name: str, schema_type: str, references: list[ReferenceInput]
-) -> list[str]:
-    errors: list[str] = []
-    seen_names: set[str] = set()
-    seen_ref_strings: set[str] = set()
-    # One message per repeated text, even if it repeats as both schema_name and ref_string.
-    reported: set[str] = set()
-    self_reference = False
-
-    for ref in references:
-        if ref.schema_name == name:
-            self_reference = True
-        for value, seen in (
-            (ref.schema_name, seen_names),
-            (_effective_ref_string(schema_type, ref), seen_ref_strings),
-        ):
-            if value is None:
-                continue
-            if value in seen and value not in reported:
-                errors.append(messages.REFERENCE_DUPLICATE.format(x=value))
-                reported.add(value)
-            seen.add(value)
-
-    errors.extend(
-        messages.REF_VERSION_REQUIRED.format(s=ref.schema_name)
-        for ref in references
-        if not isinstance(ref.version, int) or isinstance(ref.version, bool) or ref.version < 1
-    )
-
-    if schema_type == "AVRO":
-        errors.extend(
-            messages.AVRO_REF_STRING.format(s=ref.schema_name)
-            for ref in references
-            if ref.ref_string != ref.schema_name
-        )
-
-    if self_reference:
-        errors.append(messages.SELF_REFERENCE)
-    return errors
 
 
 def check_name(request: ValidationRequest, expected_name: str | None) -> list[str]:

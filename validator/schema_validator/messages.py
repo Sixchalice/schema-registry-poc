@@ -7,9 +7,6 @@ SCHEMA_NOT_TEXT = "Schema contains characters that are not valid text."
 SCHEMA_TOO_LARGE = "Schema is too large ({n} bytes, limit {max})."
 UNKNOWN_COMPATIBILITY = "Unknown compatibility level '{x}'."
 NAME_INVALID = "Schema name is invalid."
-REFERENCE_DUPLICATE = "Reference '{x}' is listed twice."
-AVRO_REF_STRING = "For an Avro reference to '{s}', write '{s}' as the reference text."
-SELF_REFERENCE = "A schema cannot reference itself."
 
 # Stage C
 NAME_CHANGED = (
@@ -23,27 +20,6 @@ FULLNAME_CHANGED = (
     "A schema's name cannot change; revert the namespace/name or create a new Schema."
 )
 
-# Stage D
-REF_NOT_REGISTERED = "Referenced schema '{s}' is not registered in Schema Registry yet."
-REF_WRONG_FORMAT = (
-    "'{s}' is a schema in {their_type} format. "
-    "A schema in {my_type} format can only reference schemas in {my_type} format."
-)
-REF_CYCLE = "Reference cycle: '{s}' already depends on '{name}'."
-REF_MISSING_ROW = "Your schema uses '{x}' but no reference is selected for it."
-REF_UNUSED = "'{x}' is selected as a reference but is not used in the schema."
-REF_UNUSED_PROTOBUF = (
-    "'{s}' is selected as a reference but the schema does not import it. "
-    "Write the import as: import \"{path}\";"
-)
-REF_STRING_REQUIRED = "Reference to '{s}' needs the text used in the schema (the $ref value)."
-REF_VERSION_REQUIRED = "Select a version for reference '{s}'."
-REF_VERSION_NOT_FOUND = "'{s}' has no version {v} (the latest is {latest})."
-PINNED_WARNING = "References will be pinned to: {list}."
-PINNED_WARNING_NEWER = (
-    "References will be pinned to: {list}. To update one, select a newer version for it."
-)
-
 # Stage E
 SR_REJECTED = "Schema Registry rejected the schema: {reason}"
 SR_REJECTED_NO_REASON = "Schema Registry rejected the schema without giving a reason."
@@ -55,12 +31,8 @@ SR_UNREACHABLE = "Could not reach Schema Registry to validate. Try again."
 LEVEL_AND_SCHEMA_CHANGED = (
     "The compatibility level and the schema cannot change in the same save. "
     "Schema Registry checks a new version under the level in force when it is registered "
-    "(now '{sr_level}'). Save the new level '{compatibility}' with the schema and its reference "
-    "versions unchanged first, then change the schema."
-)
-LEVEL_REFERENCE_ORDER = (
-    "The references are listed in a different order than in the registered version ({order}). "
-    "Keep that order, so that only the compatibility level changes."
+    "(now '{sr_level}'). Save the new level '{compatibility}' with the schema unchanged first, "
+    "then change the schema."
 )
 FORMAT_CHANGED = (
     "'{name}' is registered as {registered}. Its format cannot change: "
@@ -177,24 +149,5 @@ PROTO_GROUP = (
 # Not given by the spec
 NOT_JSON = "Schema is not valid JSON: {err}"
 SR_INCOMPATIBLE_NO_VERSION = "Not {sr_level}-compatible with the existing versions: {descriptions}"
-REF_VERSION_CONFLICT = (
-    "'{s}' is used at more than one version: {uses}. A schema can use only one version of it. "
-    "Update the Schemas that use an older version to v{latest}: select v{latest} for '{s}' "
-    "in their references and save them. Then save this schema."
-)
-REF_VERSION_CONFLICT_DIRECT = (
-    "'{s}' is used at more than one version: {uses}. A schema can use only one version of it. "
-    "Select the same version for '{s}' as the Schemas it comes through, or update those "
-    "Schemas to v{chosen}: select v{chosen} for '{s}' in their references and save them."
-)
-REF_VERSION_CONFLICT_DIRECT_OLDER = (
-    "'{s}' is used at more than one version: {uses}. A schema can use only one version of it. "
-    "Select v{latest} for '{s}', the version the Schemas it comes through use."
-)
-REF_NAME_CONFLICT = (
-    "The reference name '{x}' is used for more than one Schema: {subjects}. "
-    "Each Schema needs its own reference name."
-)
-REF_TOO_DEEP = "References of '{s}' are nested more than {max} levels deep."
 PROTO_TIMEOUT = "Invalid Protobuf schema: the Protobuf compiler did not finish in {seconds:g} seconds."
 INTERNAL_ERROR = "Internal validator error: {err}"

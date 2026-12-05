@@ -57,9 +57,9 @@ def _join(keyword: str, base: str, value: str) -> str:
         raise _BadUri(keyword, value) from None
 
 
-def analyse(schema_text: str, referenced: dict[str, str], config: ValidatorConfig) -> FormatAnalysis:
-    """Steps 1 to 11 of spec 5.2. `referenced` maps reference names to schema texts; step 11 reads
-    the ones a "$ref" with a fragment points at."""
+def analyse(schema_text: str, config: ValidatorConfig) -> FormatAnalysis:
+    """Steps 1 to 11 of spec 5.2."""
+    referenced: dict[str, str] = {}
     # Step 1
     try:
         schema = json.loads(schema_text)

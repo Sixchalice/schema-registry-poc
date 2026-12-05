@@ -16,8 +16,8 @@ TOP_LEVEL = ["The top level of an Avro schema must be a single record, enum or f
 NAMESPACE = ['Avro schema needs a namespace, for example "namespace": "com.team.domain".']
 
 
-def run(d: Any, referenced: dict[str, str] | None = None) -> FormatAnalysis:
-    return analyse(json.dumps(d), {} if referenced is None else referenced, ValidatorConfig())
+def run(d: Any) -> FormatAnalysis:
+    return analyse(json.dumps(d), ValidatorConfig())
 
 
 def rec(name: str, fields: list[dict[str, Any]], **kw: Any) -> dict[str, Any]:
@@ -28,7 +28,6 @@ def field(name: str, type_: Any, **kw: Any) -> dict[str, Any]:
     return {"name": name, "type": type_, **kw}
 
 
-ADDRESS = rec("Address", [field("street", "string")], namespace="com.acme")
 SCHEMAS = Path(__file__).parent / "schemas"
 
 
@@ -38,7 +37,7 @@ def test_valid() -> None:
 
 
 def test_not_json() -> None:
-    result = analyse("{not json", {}, ValidatorConfig())
+    result = analyse("{not json", ValidatorConfig())
     assert len(result.errors) == 1
     assert result.errors[0].startswith("Schema is not valid JSON: ")
     assert result.external_refs is None
@@ -52,25 +51,25 @@ TOO_DEEP = ["Schema is nested more than 64 levels deep, counting every JSON obje
 
 
 def test_depth_at_limit_passes_the_depth_check() -> None:
-    result = analyse(nested(64), {}, ValidatorConfig())
+    result = analyse(nested(64), ValidatorConfig())
     assert messages.SCHEMA_TOO_DEEP.format(max=64) not in result.errors
 
 
 def test_depth_above_limit_is_an_error() -> None:
-    result = analyse(nested(65), {}, ValidatorConfig())
+    result = analyse(nested(65), ValidatorConfig())
     assert result.errors == TOO_DEEP
     assert result.external_refs is None
 
 
 def test_parser_recursion_is_too_deep() -> None:
     # json.loads raises RecursionError, not ValueError, at about 1000 levels.
-    result = analyse(nested(5000), {}, ValidatorConfig())
+    result = analyse(nested(5000), ValidatorConfig())
     assert result.errors == TOO_DEEP
     assert result.external_refs is None
 
 
 def test_configured_limit_is_used() -> None:
-    result = analyse(nested(6), {}, ValidatorConfig(max_nesting_depth=5))
+    result = analyse(nested(6), ValidatorConfig(max_nesting_depth=5))
     assert result.errors == ["Schema is nested more than 5 levels deep, counting every JSON object and array."]
 
 
@@ -97,13 +96,6 @@ def test_top_level_fixed() -> None:
 def test_top_level_enum_needs_namespace() -> None:
     result = run({"type": "enum", "name": "Color", "symbols": ["RED"]})
     assert result.errors == NAMESPACE
-
-
-def test_record_using_a_referenced_enum() -> None:
-    color = json.dumps({"type": "enum", "name": "Color", "namespace": "a.b", "symbols": ["RED"]})
-    result = run(rec("Paint", [field("c", "a.b.Color")], namespace="a.b"), {"a.b.Color": color})
-    assert result.errors == []
-    assert result.external_refs == {"a.b.Color"}
 
 
 def test_top_level_type_that_is_not_a_string() -> None:
@@ -373,16 +365,6 @@ def test_no_namespace_at_the_top_is_reported_once() -> None:
     assert result.errors == NAMESPACE
 
 
-def test_nested_namespace_rule_skips_referenced_texts() -> None:
-    address = rec("Address", [field("c", {"type": "enum", "name": "Country", "namespace": "", "symbols": ["NL"]})],
-                  namespace="com.acme")
-    result = run(
-        rec("Customer", [field("addr", "com.acme.Address")], namespace="com.acme"),
-        referenced={"com.acme.Address": json.dumps(address)},
-    )
-    assert result == FormatAnalysis("com.acme.Customer", {"com.acme.Address"}, [])
-
-
 def test_nested_namespace() -> None:
     result = run(
         rec(
@@ -436,14 +418,14 @@ CASES = json.loads((SCHEMAS / "avro_defaults.json").read_text())
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c["label"])
 def test_default_cases(case: dict) -> None:
-    result = analyse(json.dumps(case["schema"]), {}, ValidatorConfig())
+    result = analyse(json.dumps(case["schema"]), ValidatorConfig())
     assert (result.errors == []) == (case["validator"] == "ok")
 
 
 def test_union_default_message() -> None:
     schema = {"type": "record", "name": "R", "namespace": "t",
               "fields": [{"name": "u", "type": ["null", "string"], "default": "x"}]}
-    assert analyse(json.dumps(schema), {}, ValidatorConfig()).errors == [
+    assert analyse(json.dumps(schema), ValidatorConfig()).errors == [
         messages.AVRO_UNION_DEFAULT.format(field="u", record="t.R", first="null")]
 
 
@@ -451,7 +433,7 @@ def test_invalid_default_message_names_the_type() -> None:
     schema = {"type": "record", "name": "R", "namespace": "t", "fields": [
         {"name": "g", "type": {"type": "record", "name": "G", "fields": [{"name": "x", "type": "int"}]},
          "default": {}}]}
-    assert analyse(json.dumps(schema), {}, ValidatorConfig()).errors == [
+    assert analyse(json.dumps(schema), ValidatorConfig()).errors == [
         messages.AVRO_DEFAULT_INVALID.format(field="g", record="t.R", type="t.G")]
 
 
@@ -459,7 +441,7 @@ def test_default_in_a_nested_record_is_checked() -> None:
     # Reported against the nested record's own full name.
     inner = {"type": "record", "name": "Inner", "fields": [{"name": "n", "type": ["null", "int"], "default": 1}]}
     schema = {"type": "record", "name": "R", "namespace": "t", "fields": [{"name": "i", "type": inner}]}
-    assert analyse(json.dumps(schema), {}, ValidatorConfig()).errors == [
+    assert analyse(json.dumps(schema), ValidatorConfig()).errors == [
         messages.AVRO_UNION_DEFAULT.format(field="n", record="t.Inner", first="null")]
 
 
@@ -471,34 +453,26 @@ def _with_error_type(error_fields: list[dict[str, Any]], **field: Any) -> dict[s
 def test_default_inside_a_nested_error_type_is_checked() -> None:
     # Java parses an error type as a record and checks its fields' defaults.
     schema = _with_error_type([{"name": "u", "type": ["null", "int"], "default": 1}])
-    assert analyse(json.dumps(schema), {}, ValidatorConfig()).errors == [
+    assert analyse(json.dumps(schema), ValidatorConfig()).errors == [
         messages.AVRO_UNION_DEFAULT.format(field="u", record="t.Failure", first="null")]
 
 
 def test_record_shaped_default_of_an_error_type_is_valid() -> None:
     schema = _with_error_type([{"name": "u", "type": "int"}], default={"u": 1})
-    assert analyse(json.dumps(schema), {}, ValidatorConfig()).errors == []
+    assert analyse(json.dumps(schema), ValidatorConfig()).errors == []
 
 
 def test_bad_default_of_an_error_type_names_the_type() -> None:
     schema = _with_error_type([{"name": "u", "type": "int"}], default={"u": "x"})
-    assert analyse(json.dumps(schema), {}, ValidatorConfig()).errors == [
+    assert analyse(json.dumps(schema), ValidatorConfig()).errors == [
         messages.AVRO_DEFAULT_INVALID.format(field="e", record="t.R", type="t.Failure")]
-
-
-def test_default_of_a_referenced_type() -> None:
-    address = '{"type":"record","name":"Address","namespace":"t","fields":[{"name":"zip","type":"string"}]}'
-    schema = {"type": "record", "name": "R", "namespace": "t",
-              "fields": [{"name": "a", "type": "t.Address", "default": {"street": "x"}}]}
-    assert analyse(json.dumps(schema), {"t.Address": address}, ValidatorConfig()).errors == [
-        messages.AVRO_DEFAULT_INVALID.format(field="a", record="t.R", type="t.Address")]
 
 
 def test_two_bad_defaults_give_two_messages_in_order() -> None:
     bad = {"type": ["null", "string"], "default": "x"}
     schema = {"type": "record", "name": "R", "namespace": "t",
               "fields": [{"name": "b", **bad}, {"name": "a", **bad}]}
-    assert analyse(json.dumps(schema), {}, ValidatorConfig()).errors == [
+    assert analyse(json.dumps(schema), ValidatorConfig()).errors == [
         messages.AVRO_UNION_DEFAULT.format(field=f, record="t.R", first="null") for f in ("b", "a")]
 
 
@@ -515,7 +489,7 @@ def test_two_bad_defaults_give_two_messages_in_order() -> None:
 )
 def test_invalid_default_message_describes_the_type(type_: Any, default: Any, described: str) -> None:
     schema = {"type": "record", "name": "R", "namespace": "t", "fields": [{"name": "f", "type": type_, "default": default}]}
-    assert analyse(json.dumps(schema), {}, ValidatorConfig()).errors == [
+    assert analyse(json.dumps(schema), ValidatorConfig()).errors == [
         messages.AVRO_DEFAULT_INVALID.format(field="f", record="t.R", type=described)]
 
 
@@ -523,23 +497,15 @@ def test_second_use_of_a_named_type_is_checked_by_its_definition() -> None:
     s = {"type": "record", "name": "S", "fields": [{"name": "x", "type": "int"}]}
     schema = {"type": "record", "name": "R", "namespace": "t",
               "fields": [{"name": "a", "type": s}, {"name": "b", "type": "S", "default": {"x": "s"}}]}
-    assert analyse(json.dumps(schema), {}, ValidatorConfig()).errors == [
+    assert analyse(json.dumps(schema), ValidatorConfig()).errors == [
         messages.AVRO_DEFAULT_INVALID.format(field="b", record="t.R", type="t.S")]
-
-
-def test_defaults_inside_a_referenced_text_are_not_walked() -> None:
-    # The reference's own bad default is its own Schema's error, not this one's.
-    address = {"type": "record", "name": "Address", "namespace": "t",
-               "fields": [{"name": "zip", "type": ["null", "string"], "default": "x"}]}
-    schema = {"type": "record", "name": "R", "namespace": "t", "fields": [{"name": "a", "type": "t.Address"}]}
-    assert analyse(json.dumps(schema), {"t.Address": json.dumps(address)}, ValidatorConfig()).errors == []
 
 
 def test_defaults_are_not_checked_when_fastavro_stopped_early() -> None:
     # A missing reference: fastavro stops at it, D4 reports it, and nothing is parsed to walk.
     schema = {"type": "record", "name": "R", "namespace": "t",
               "fields": [{"name": "a", "type": "t.Address"}, {"name": "u", "type": ["null", "string"], "default": "x"}]}
-    assert analyse(json.dumps(schema), {}, ValidatorConfig()).errors == []
+    assert analyse(json.dumps(schema), ValidatorConfig()).errors == []
 
 
 def _record(type_: Any, **default: Any) -> dict[str, Any]:
@@ -578,139 +544,9 @@ def test_missing_reference_not_reported_here() -> None:
     assert result.external_refs == {"com.acme.Address"}
 
 
-def test_with_reference() -> None:
-    result = run(
-        rec("Order", [field("addr", "com.acme.Address")], namespace="com.acme"),
-        referenced={"com.acme.Address": json.dumps(ADDRESS)},
-    )
-    assert result.errors == []
-    assert result.external_refs == {"com.acme.Address"}
-
-
-def test_transitive_reference() -> None:
-    c = rec("C", [field("v", "string")], namespace="a")
-    b = rec("B", [field("c", "a.C")], namespace="a")
-    result = run(
-        rec("Order", [field("b", "a.B")], namespace="com.acme"),
-        referenced={"a.C": json.dumps(c), "a.B": json.dumps(b)},
-    )
-    assert result.errors == []
-    assert result.external_refs == {"a.B"}
-
-
-def test_references_are_loaded() -> None:
-    # Without its references fastavro stops at the unknown type (not reported) and
-    # never reaches the bad default; with them it does.
-    c = rec("C", [field("v", "string")], namespace="a")
-    b = rec("B", [field("c", "a.C")], namespace="a")
-    schema = rec("Order", [field("b", "a.B"), field("bad", "string", default=5)], namespace="com.acme")
-    assert run(schema).errors == []
-    result = run(schema, referenced={"a.C": json.dumps(c), "a.B": json.dumps(b)})
-    assert len(result.errors) == 1
-    assert result.errors[0].startswith("Invalid Avro schema: ")
-
-
-COUNTRY = {"type": "enum", "name": "Country", "symbols": ["NL", "US"]}
-ADDRESS_WITH_COUNTRY = rec("Address", [field("street", "string"), field("country", COUNTRY)], namespace="com.acme")
-
-
-@pytest.mark.parametrize(
-    "fields",
-    [
-        pytest.param([field("addr", "com.acme.Address"), field("country", "com.acme.Country")], id="both"),
-        pytest.param([field("country", "com.acme.Country")], id="nested-only"),
-        pytest.param([field("country", "Country")], id="nested-unqualified"),
-    ],
-)
-def test_name_nested_in_a_reference_cannot_be_used(fields: list[dict[str, Any]]) -> None:
-    # The registry resolves it; the Python and Java serializers cannot produce with it.
-    # The row still counts as used, so this is the only message.
-    result = run(
-        rec("Customer", fields, namespace="com.acme"),
-        referenced={"com.acme.Address": json.dumps(ADDRESS_WITH_COUNTRY)},
-    )
-    assert result == FormatAnalysis("com.acme.Customer", {"com.acme.Address"}, [
-        "Type 'com.acme.Country' is defined inside the Schema 'com.acme.Address'. A type nested in another "
-        "Schema cannot be used here. Move it to its own Schema and reference that."
-    ])
-    assert result.errors == [
-        messages.AVRO_NESTED_IN_REFERENCE.format(name="com.acme.Country", schema="com.acme.Address")]
-
-
-def test_nested_name_used_twice_is_reported_once() -> None:
-    result = run(
-        rec("Customer", [field("a", "com.acme.Country"), field("b", ["null", "Country"])], namespace="com.acme"),
-        referenced={"com.acme.Address": json.dumps(ADDRESS_WITH_COUNTRY)},
-    )
-    assert len(result.errors) == 1
-
-
-def test_nested_names_are_reported_in_name_order() -> None:
-    address = rec("Address", [field("z", {"type": "fixed", "name": "Zip", "size": 4}), field("country", COUNTRY)],
-                  namespace="com.acme")
-    result = run(
-        rec("Customer", [field("z", "com.acme.Zip"), field("c", "com.acme.Country")], namespace="com.acme"),
-        referenced={"com.acme.Address": json.dumps(address)},
-    )
-    assert result.errors == [
-        messages.AVRO_NESTED_IN_REFERENCE.format(name=n, schema="com.acme.Address")
-        for n in ("com.acme.Country", "com.acme.Zip")]
-
-
-def test_nested_name_maps_to_the_reference_key() -> None:
-    # The key is the row's ref_string, whatever the referenced text calls itself.
-    result = run(
-        rec("Customer", [field("country", "com.acme.Country")], namespace="com.acme"),
-        referenced={"addr": json.dumps(ADDRESS_WITH_COUNTRY)},
-    )
-    assert result.external_refs == {"addr"}
-    # The message names the referenced schema by its own name, not by the row's ref_string.
-    assert result.errors == [
-        messages.AVRO_NESTED_IN_REFERENCE.format(name="com.acme.Country", schema="com.acme.Address")]
-
-
 def test_nested_name_without_its_reference_is_external() -> None:
     result = run(rec("Customer", [field("country", "com.acme.Country")], namespace="com.acme"))
     assert result.external_refs == {"com.acme.Country"}
-
-
-def test_top_level_name_of_a_reference_is_not_mapped() -> None:
-    # Only nested names map to the key; the referenced record itself still needs its own name.
-    result = run(
-        rec("Customer", [field("addr", "com.acme.Address")], namespace="com.acme"),
-        referenced={"addr": json.dumps(ADDRESS_WITH_COUNTRY)},
-    )
-    assert result.external_refs == {"com.acme.Address"}
-
-
-def test_local_definition_wins_over_a_reference() -> None:
-    local_country = {"type": "enum", "name": "Country", "symbols": ["X"]}
-    result = run(
-        rec("Customer", [field("c", local_country), field("again", "com.acme.Country")], namespace="com.acme"),
-        referenced={"com.acme.Address": json.dumps(ADDRESS_WITH_COUNTRY)},
-    )
-    assert result.external_refs == set()
-    assert result.errors == []
-
-
-@pytest.mark.parametrize("text", [
-    json.dumps({"type": "record", "name": ["x"], "fields": []}),
-    json.dumps({"type": "record", "name": {"a": 1}, "namespace": [1], "fields": []}),
-    json.dumps([1, 2]),
-    json.dumps("string"),
-    "null",
-])
-def test_odd_reference_texts_do_not_raise(text: str) -> None:
-    result = run(rec("Order", [field("x", "com.acme.X")], namespace="com.acme"), referenced={"k": text})
-    assert result.external_refs == {"com.acme.X"}
-
-
-def test_broken_reference_text_is_ignored() -> None:
-    result = run(
-        rec("Order", [field("id", "string")], namespace="com.acme"),
-        referenced={"com.acme.Broken": "{not json"},
-    )
-    assert result == FormatAnalysis("com.acme.Order", set(), [])
 
 
 def test_field_without_type() -> None:
@@ -779,52 +615,22 @@ def test_fastavro_recursion_error_is_invalid(monkeypatch: pytest.MonkeyPatch) ->
 BAD_DEFAULT = field("bad", "string", default=5)
 
 
-def test_null_namespace_type_nested_in_a_reference_is_not_provided_by_bare_name() -> None:
-    # Country sits in the null namespace inside Address; "Country" in com.acme is com.acme.Country.
-    address = rec("Address", [field("c", {"type": "enum", "name": "Country", "namespace": "", "symbols": ["NL"]})],
-                  namespace="com.acme")
-    result = run(
-        rec("Customer", [field("addr", "com.acme.Address"), field("country", "Country"), BAD_DEFAULT],
-            namespace="com.acme"),
-        referenced={"com.acme.Address": json.dumps(address)},
-    )
-    assert result.external_refs == {"com.acme.Address", "com.acme.Country"}
-
-
 def test_unknown_type_the_walk_resolved_is_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
     # The walk and fastavro disagree: fastavro stopped early, so the schema is not checked.
     def unknown(*args: Any, **kwargs: Any) -> Any:
         raise avro.UnknownType("com.acme.Inner")
 
     monkeypatch.setattr(avro.fastavro, "parse_schema", unknown)
-    result = run(
-        rec("Customer", [field("addr", "com.acme.Address")], namespace="com.acme"),
-        referenced={"com.acme.Address": json.dumps(ADDRESS)},
-    )
-    assert result.external_refs == {"com.acme.Address"}
+    result = run(rec("Customer", [field("addr", "string")], namespace="com.acme"))
     assert result.errors == ["Invalid Avro schema: unknown type 'com.acme.Inner'"]
 
 
-def test_wrapped_use_of_a_referenced_name_names_the_type() -> None:
-    # fastavro does not resolve {"type": "<name>"}; its UnknownType carries the wrapper.
-    result = run(
-        rec("Customer", [field("addr", {"type": "com.acme.Address"})], namespace="com.acme"),
-        referenced={"com.acme.Address": json.dumps(ADDRESS)},
-    )
-    assert result.errors == [
-        "Invalid Avro schema: write the type 'com.acme.Address' as a plain string, "
-        "not as {\"type\": \"com.acme.Address\"}"
-    ]
-
-
 @pytest.mark.parametrize("name", [[["Customer"]], ["x"], {"type": "array", "items": "Customer"}])
-@pytest.mark.parametrize("with_reference", [True, False])
-def test_name_that_fastavro_lets_through_is_invalid(name: Any, with_reference: bool) -> None:
-    # fastavro accepts a list or dict as the record name, or stops earlier at the missing
-    # reference; either way no name can be derived, and that must be an error of its own.
+def test_name_that_fastavro_lets_through_is_invalid(name: Any) -> None:
+    # fastavro accepts a list or dict as the record name, or stops earlier at the unknown
+    # type; either way no name can be derived, and that must be an error of its own.
     result = run(
         {"type": "record", "name": name, "namespace": "com.acme", "fields": [field("a", "com.acme.Address")]},
-        referenced={"com.acme.Address": json.dumps(ADDRESS)} if with_reference else {},
     )
     assert result == FormatAnalysis(None, {"com.acme.Address"}, ['Invalid Avro schema: the record "name" must be a string'])
 
@@ -836,7 +642,6 @@ def test_array_without_items_and_map_without_values(type_: dict[str, Any], entry
     assert result.expected_name == "com.acme.Order"
     assert result.external_refs == set()
     assert result.errors == [f"Invalid Avro schema: a type is missing its '{entry}' entry"]
-
 
 
 def test_enum_and_fixed_warn() -> None:
@@ -970,12 +775,6 @@ def test_bad_chars_in_a_type_with_another_message_get_no_second_one() -> None:
     assert result.errors == [messages.AVRO_NESTED_NAME.format(name="a-b.")]
 
 
-def test_bad_chars_in_a_referenced_text_are_not_checked() -> None:
-    ref = rec("Bad-Name", [], namespace="t")
-    result = run(rec("R", [field("n", "t.Bad-Name")], namespace="t"), {"r": json.dumps(ref)})
-    assert _chars("t.Bad-Name") not in result.errors
-
-
 def test_nested_dotted_bad_name_is_an_error() -> None:
     nested_type = rec("x.9y.Inner", [])
     result = run(rec("R", [field("n", nested_type)], namespace="t"))
@@ -1018,7 +817,3 @@ def test_enums_without_symbols_are_listed_by_name() -> None:
     ]
 
 
-def test_enum_from_a_reference_without_symbols_is_not_this_schemas_error() -> None:
-    referenced = {"com.acme.E": json.dumps({"type": "enum", "name": "E", "namespace": "com.acme", "symbols": []})}
-    result = run(rec("Order", [field("e", ["null", "com.acme.E"], default=None)], namespace="com.acme"), referenced)
-    assert result.errors == []

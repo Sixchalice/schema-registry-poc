@@ -2,13 +2,8 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
 
-from schema_validator.sr_client import (
-    CompatibilityVerdict,
-    SchemaVersion,
-    SrReference,
-)
+from schema_validator.sr_client import CompatibilityVerdict, SchemaVersion
 
 
 class FakeSchemaRegistry:
@@ -27,11 +22,10 @@ class FakeSchemaRegistry:
         # Slept at the start of every call, to test the total deadline.
         self.delay_seconds: float = 0
 
-    def add(self, subject: str, schema: str, schema_type: str = "AVRO",
-            references: Sequence[SrReference] = ()) -> int:
+    def add(self, subject: str, schema: str, schema_type: str = "AVRO") -> int:
         versions = self._subjects.setdefault(subject, [])
         version = len(versions) + 1
-        versions.append(SchemaVersion(subject, version, schema_type, schema, tuple(references)))
+        versions.append(SchemaVersion(subject, version, schema_type, schema))
         return version
 
     def fail_only(self, method: str, error: Exception) -> None:
@@ -51,12 +45,6 @@ class FakeSchemaRegistry:
         versions = self._subjects.get(subject)
         return versions[-1] if versions else None
 
-    def get_version(self, subject: str, version: int) -> SchemaVersion | None:
-        self.calls.append(("get_version", subject, version))
-        self._check_fail()
-        versions = self._subjects.get(subject, [])
-        return versions[version - 1] if 1 <= version <= len(versions) else None
-
     def get_compatibility_level(self, subject: str) -> str:
         self.calls.append(("get_compatibility_level", subject))
         self._check_fail()
@@ -67,19 +55,16 @@ class FakeSchemaRegistry:
         self._check_fail()
         return self.modes.get(subject, self.global_mode)
 
-    def check_compatibility(self, subject: str, schema: str, schema_type: str,
-                            references: Sequence[SrReference]) -> CompatibilityVerdict:
-        self.calls.append(("check_compatibility", subject, schema, schema_type, tuple(references)))
+    def check_compatibility(self, subject: str, schema: str, schema_type: str) -> CompatibilityVerdict:
+        self.calls.append(("check_compatibility", subject, schema, schema_type))
         self._check_fail()
         return self.verdict
 
-    def registered_version(self, subject: str, schema: str, schema_type: str,
-                           references: Sequence[SrReference]) -> int | None:
-        self.calls.append(("registered_version", subject, schema, schema_type, tuple(references)))
+    def registered_version(self, subject: str, schema: str, schema_type: str) -> int | None:
+        self.calls.append(("registered_version", subject, schema, schema_type))
         self._check_fail()
         # Exact text match; the real registry compares parsed schemas (covered by integration).
         for v in self._subjects.get(subject, []):
-            if (v.schema == schema and v.schema_type == schema_type
-                    and tuple(v.references) == tuple(references)):
+            if v.schema == schema and v.schema_type == schema_type:
                 return v.version
         return None

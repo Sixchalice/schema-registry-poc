@@ -26,7 +26,6 @@ def test_defaults_unchanged() -> None:
     assert config.total_timeout_seconds == 30
     assert config.max_schema_bytes == 100_000
     assert config.max_nesting_depth == 64
-    assert config.max_reference_depth == 20
     assert config.max_response_bytes == 5_000_000
     assert config.protoc_timeout_seconds == 10
     assert config.python_executable == sys.executable
@@ -35,10 +34,10 @@ def test_defaults_unchanged() -> None:
 
 
 def test_reads_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("SCHEMA_VALIDATOR_MAX_REFERENCE_DEPTH", "5")
+    monkeypatch.setenv("SCHEMA_VALIDATOR_MAX_NESTING_DEPTH", "5")
     monkeypatch.setenv("SCHEMA_VALIDATOR_SR_URL", "http://x")
     config = ValidatorConfig()
-    assert config.max_reference_depth == 5
+    assert config.max_nesting_depth == 5
     assert config.sr_url == "http://x"
 
 
@@ -46,7 +45,6 @@ def test_reads_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     {"sr_timeout_seconds": 0},
     {"total_timeout_seconds": float("nan")},
     {"total_timeout_seconds": -1},
-    {"max_reference_depth": 0},
     {"unknown_field": 1},
 ])
 def test_bad_values_raise(bad: dict[str, Any]) -> None:
@@ -62,3 +60,8 @@ def test_frozen() -> None:
 
 def test_password_not_in_repr() -> None:
     assert "s3cret" not in repr(ValidatorConfig(sr_password="s3cret"))
+
+
+def test_max_reference_depth_is_gone() -> None:
+    with pytest.raises(ValidationError):
+        ValidatorConfig(max_reference_depth=5)

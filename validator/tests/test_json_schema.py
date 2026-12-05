@@ -25,7 +25,7 @@ TOP_LEVEL = 'The top level of a JSON schema must have "type": "object".'
 
 
 def run(d: Any) -> FormatAnalysis:
-    return analyse(json.dumps(d), {}, cfg)
+    return analyse(json.dumps(d), cfg)
 
 
 def schema(**extra: Any) -> dict[str, Any]:
@@ -40,7 +40,7 @@ def test_valid() -> None:
 
 
 def test_not_json() -> None:
-    result = analyse("{not json", {}, cfg)
+    result = analyse("{not json", cfg)
     assert len(result.errors) == 1
     assert result.errors[0].startswith("Schema is not valid JSON: ")
     assert result.external_refs is None
@@ -233,25 +233,25 @@ TOO_DEEP = ["Schema is nested more than 64 levels deep, counting every JSON obje
 
 
 def test_depth_at_limit_passes_the_depth_check() -> None:
-    result = analyse(nested(64), {}, cfg)
+    result = analyse(nested(64), cfg)
     assert messages.SCHEMA_TOO_DEEP.format(max=64) not in result.errors
 
 
 def test_depth_above_limit_is_an_error() -> None:
-    result = analyse(nested(65), {}, cfg)
+    result = analyse(nested(65), cfg)
     assert result.errors == TOO_DEEP
     assert result.external_refs is None
 
 
 def test_parser_recursion_is_too_deep() -> None:
     # json.loads raises RecursionError, not ValueError, at about 1000 levels.
-    result = analyse(nested(5000), {}, cfg)
+    result = analyse(nested(5000), cfg)
     assert result.errors == TOO_DEEP
     assert result.external_refs is None
 
 
 def test_configured_limit_is_used() -> None:
-    result = analyse(nested(6), {}, ValidatorConfig(max_nesting_depth=5))
+    result = analyse(nested(6), ValidatorConfig(max_nesting_depth=5))
     assert result.errors == ["Schema is nested more than 5 levels deep, counting every JSON object and array."]
 
 
@@ -324,7 +324,7 @@ def test_json_too_deep_still_reported_above_the_configured_limit() -> None:
     for _ in range(330):
         node = {"properties": {"p": node}}
     text = json.dumps(schema(**node))
-    result = analyse(text, {}, ValidatorConfig(max_nesting_depth=10_000))
+    result = analyse(text, ValidatorConfig(max_nesting_depth=10_000))
     assert result.errors == ["JSON schema is nested too deeply."]
 
 
@@ -383,7 +383,7 @@ def test_nested_id_shapes_are_rule_errors(shape: str) -> None:
 def test_nested_id_shapes_fail_validate_without_the_registry(shape: str) -> None:
     request = ValidationRequest(name="com.acme.Order", schema_type="JSON",
                                 schema=json.dumps(NESTED_ID_SHAPES[shape][0]), compatibility="BACKWARD",
-                                references=[], previous_name=None, existing_names=[])
+                                previous_name=None, existing_names=[])
     sr = FakeSchemaRegistry()
     result = validate(request, sr, cfg)
     assert result.validationType == "Error" and not result.valid
@@ -414,7 +414,7 @@ def test_long_nested_id_chain_is_one_error_and_fast() -> None:
     d = schema(**{"x-defs": siblings, "x-chain": chain})
     total = 2000 + 100
     start = time.perf_counter()
-    result = analyse(json.dumps(d), {}, ValidatorConfig(max_nesting_depth=200))
+    result = analyse(json.dumps(d), ValidatorConfig(max_nesting_depth=200))
     assert time.perf_counter() - start < 1
     assert len(result.errors) == 1
     assert result.errors[0].startswith("Only the top level of a JSON schema may have \"$id\". Remove it from '/")
@@ -548,20 +548,20 @@ def test_schema_shaped_at_limit_items(draft: str) -> None:
     # The tightest shape: check_schema overflows an "items" chain from depth 100 (2019-09) or 124
     # (2020-12) on a shallow stack, at about 10 frames per level. At the limit of 64 that leaves about
     # 360 frames for the producer's own stack, so the chain passes cleanly.
-    result = analyse(_items_chain(draft, 64), {}, cfg)
+    result = analyse(_items_chain(draft, 64), cfg)
     assert result.errors == []
     assert result.external_refs == set()
 
 
 def test_items_chain_at_the_old_limit_is_too_deep() -> None:
     # Depth 100, the earlier default, is where 2019-09 "items" overflows check_schema: now refused first.
-    result = analyse(_items_chain("https://json-schema.org/draft/2019-09/schema", 100), {}, cfg)
+    result = analyse(_items_chain("https://json-schema.org/draft/2019-09/schema", 100), cfg)
     assert result.errors == TOO_DEEP
 
 
 def test_long_schema_error_is_shortened() -> None:
     schema = {"$schema": D7, "title": "a.B", "type": "x" * 400000}
-    result = analyse(json.dumps(schema), {}, cfg)
+    result = analyse(json.dumps(schema), cfg)
     invalid = [e for e in result.errors if e.startswith("Invalid JSON schema: ")]
     assert len(invalid) == 1
     assert len(invalid[0]) <= len("Invalid JSON schema: ") + 1000
@@ -570,7 +570,7 @@ def test_long_schema_error_is_shortened() -> None:
 
 def test_long_uri_error_is_shortened() -> None:
     schema = {"$schema": D7, "title": "a.B", "type": "object", "$id": "http://[" + "x" * 5000}
-    result = analyse(json.dumps(schema), {}, cfg)
+    result = analyse(json.dumps(schema), cfg)
     assert all(len(e) <= len("Invalid JSON schema: ") + 1000 for e in result.errors)
 
 
@@ -791,15 +791,10 @@ def test_unpinned_encoding_the_python_client_follows_passes(ref: str, key: str) 
 
 X_PATH = "'/properties/x/$ref'"
 X_DIFFERS = [messages.JSON_REF_CLIENTS_DIFFER.format(paths=X_PATH)]
-ADDRESS = json.dumps({"$schema": D7, "type": "object", "properties": {"street": {"type": "string"}}})
 
 
 def x_ref(ref: str, draft: str = D7, **extra: Any) -> dict[str, Any]:
     return {"$schema": draft, "title": "com.acme.Order", "type": "object", "properties": {"x": {"$ref": ref}}, **extra}
-
-
-def run_with(d: dict[str, Any], referenced: dict[str, str]) -> FormatAnalysis:
-    return analyse(json.dumps(d), referenced, cfg)
 
 
 def test_plus_in_pointer_differs() -> None:
@@ -828,67 +823,22 @@ def test_existing_anchor_passes(draft: str) -> None:
     assert run(x_ref("#nope", draft, **{"$defs": {"s": {"$anchor": "nope", "type": "string"}}})).errors == []
 
 
-def test_missing_anchor_in_a_reference_differs() -> None:
-    result = run_with(x_ref("address.json#nope"), {"address.json": ADDRESS})
-    assert result.errors == X_DIFFERS
-    assert result.external_refs == {"address.json"}
-    assert run_with(x_ref("address.json#/properties/street"), {"address.json": ADDRESS}).errors == []
-
-
 def test_leading_zero_index_passes() -> None:
     # The registry, Python's client and Java all read "01" as index 1.
     assert run(x_ref("#/allOf/01", allOf=[{}, {"type": "object"}])).errors == []
 
 
-@pytest.mark.parametrize("draft, ref, extra, referenced", [
-    (D7, "#/definitions/Item", {"definitions": {"Item": {"type": "string"}}}, {}),
-    (D2019, "#/$defs/Item", {"$defs": {"Item": {"type": "string"}}}, {}),
-    (D2020, "#/$defs/Item", {"$defs": {"Item": {"type": "string"}}}, {}),
-    (D7, "#/definitions/a~1b", {"definitions": {"a/b": {}}}, {}),
-    (D7, "#/definitions/t~0", {"definitions": {"t~": {}}}, {}),
-    (D7, "#/defin%69tions/s", {"definitions": {"s": {}}}, {}),
-    (D2020, R8 + "#/$defs/Item", {"$id": R8, "$defs": {"Item": {"type": "string"}}}, {}),
-    (D7, "address.json#/properties/street", {}, {"address.json": ADDRESS}),
+@pytest.mark.parametrize("draft, ref, extra", [
+    (D7, "#/definitions/Item", {"definitions": {"Item": {"type": "string"}}}),
+    (D2019, "#/$defs/Item", {"$defs": {"Item": {"type": "string"}}}),
+    (D2020, "#/$defs/Item", {"$defs": {"Item": {"type": "string"}}}),
+    (D7, "#/definitions/a~1b", {"definitions": {"a/b": {}}}),
+    (D7, "#/definitions/t~0", {"definitions": {"t~": {}}}),
+    (D7, "#/defin%69tions/s", {"definitions": {"s": {}}}),
+    (D2020, R8 + "#/$defs/Item", {"$id": R8, "$defs": {"Item": {"type": "string"}}}),
 ])
-def test_ordinary_refs_still_pass(draft: str, ref: str, extra: dict[str, Any], referenced: dict[str, str]) -> None:
-    assert run_with(x_ref(ref, draft, **extra), referenced).errors == []
-
-
-def test_reference_fragments_are_read_once_per_reference() -> None:
-    d = schema(properties={
-        "x": {"$ref": "address.json#/properties/street"}, "y": {"$ref": "address.json#nope"},
-        "z": {"$ref": "address.json"}})
-    paths = "'/properties/y/$ref'"
-    assert run_with(d, {"address.json": ADDRESS}).errors == [messages.JSON_REF_CLIENTS_DIFFER.format(paths=paths)]
-
-
-def test_empty_token_target_in_a_reference_differs() -> None:
-    # Final review of audit 3: as for "#/definitions/" in the schema itself, the registry reads
-    # the whole "definitions" object of the referenced schema, and Python reads definitions[""].
-    text = json.dumps({"$schema": D7, "type": "object", "definitions": {"": {"type": "string"}}})
-    assert run_with(x_ref("address.json#/definitions/"), {"address.json": text}).errors == X_DIFFERS
-
-
-def test_pointer_both_clients_follow_to_one_place_in_a_reference_passes() -> None:
-    text = json.dumps({"$schema": D7, "type": "object", "definitions": {"a b": {}, "a+b": {}}})
-    assert run_with(x_ref("address.json#/definitions/a%20b"), {"address.json": text}).errors == []
-    # "+" is a space to the registry only: both keys exist, so the clients reach different ones.
-    assert run_with(x_ref("address.json#/definitions/a+b"), {"address.json": text}).errors == X_DIFFERS
-
-
-def test_anchor_in_a_reference_passes() -> None:
-    text = json.dumps({"$schema": D2020, "type": "object", "$defs": {"s": {"$anchor": "nope", "type": "string"}}})
-    assert run_with(x_ref("address.json#nope", D2020), {"address.json": text}).errors == []
-
-
-@pytest.mark.parametrize("text", ["{not json", "[" * 100_000])
-def test_reference_text_that_is_not_json_is_skipped(text: str) -> None:
-    assert run_with(x_ref("address.json#nope"), {"address.json": text}).errors == []
-
-
-def test_reference_without_a_schema_keyword_is_read_as_draft_07() -> None:
-    text = json.dumps({"definitions": {"n": {"$id": "#nope"}}})
-    assert run_with(x_ref("address.json#nope"), {"address.json": text}).errors == []
+def test_ordinary_refs_still_pass(draft: str, ref: str, extra: dict[str, Any]) -> None:
+    assert run(x_ref(ref, draft, **extra)).errors == []
 
 
 def test_malformed_subschema_the_python_client_cannot_walk_differs() -> None:
@@ -930,17 +880,6 @@ def test_anchors_in_a_schema_that_cannot_be_crawled_are_fast() -> None:
     assert time.perf_counter() - start < 1
     assert errors[0].startswith("Invalid JSON schema: ")
     assert errors[1:] == [MANY_DIFFER]
-
-
-def test_anchors_in_a_reference_that_cannot_be_crawled_are_fast() -> None:
-    defs, props = _anchors_and_refs(1000, "address.json")
-    text = json.dumps({"$schema": D2020, "type": "object", "$defs": defs, "properties": {"street": {}}})
-    props["street"] = {"$ref": "address.json#/properties/street"}
-    start = time.perf_counter()
-    errors = run_with(schema(properties=props), {"address.json": text}).errors
-    assert time.perf_counter() - start < 1
-    # The pointer into the malformed reference still resolves; only the anchors cannot be followed.
-    assert errors == [MANY_DIFFER]
 
 
 FORMAT_PATH = "'/properties/e/format'"

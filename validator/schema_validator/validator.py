@@ -1,4 +1,4 @@
-"""The validation pipeline (spec section 4): stages A to E, then the warnings."""
+"""The validation pipeline (spec section 4): stages A, B, C and E, then the warnings."""
 from __future__ import annotations
 
 import contextvars
@@ -9,10 +9,7 @@ from typing import Any
 
 from schema_validator import messages
 from schema_validator.formats import ANALYSERS
-from schema_validator.models import ReferenceInput, ValidationRequest, ValidationResult, ValidatorConfig
-from schema_validator.references import (
-    Resolution, cross_check, normalise_rows, pinned_warning, resolve, through_rows,
-)
+from schema_validator.models import ValidationRequest, ValidationResult, ValidatorConfig
 from schema_validator.result import build_result
 from schema_validator.rules import check_input, check_name
 from schema_validator.sr_client import (
@@ -121,43 +118,22 @@ def _validate(request: ValidationRequest, sr: SchemaRegistryClient, config: Vali
 
     name = request.name
     schema_type = request.schema_type
-    d: list[str] = []
-    e: list[str] = []
-    rows: list[ReferenceInput] = []
-    resolution = Resolution(resolved=[], referenced={}, errors=[])
-
-    # Stage D, first part: the rows and their resolution in Schema Registry.
-    if check.references_ok:
-        rows, d6 = normalise_rows(schema_type, request.references)
-        try:
-            resolution = resolve(name, schema_type, rows, sr, config)
-        except _SR_FAILURES as err:
-            e.append(_sr_failure(err))
-        d.extend(resolution.errors)
-        d.extend(d6)
 
     # Stage B
-    analysis = ANALYSERS[schema_type](request.schema, resolution.referenced, config)
+    analysis = ANALYSERS[schema_type](request.schema, config)
     b = list(analysis.errors)
 
     # Stage C
     c = check_name(request, analysis.expected_name)
 
-    # Stage D, second part: rows against the names the text uses.
-    if check.references_ok and analysis.external_refs is not None:
-        external_refs = analysis.external_refs
-        if schema_type == "AVRO":
-            external_refs = through_rows(rows, external_refs, resolution.provided_by)
-        d.extend(cross_check(schema_type, rows, external_refs))
-
-    errors = a + b + c + d
-    if errors or e:
-        return build_result(errors + e, [])
+    errors = a + b + c
+    if errors:
+        return build_result(errors, [])
 
     # Stage B found no error but could not analyse the schema: never pass it unchecked.
-    if analysis.expected_name is None or analysis.external_refs is None:
+    if analysis.expected_name is None:
         return build_result([messages.INTERNAL_ERROR.format(
-            err=f"the {schema_type} analyser gave no name or references and no error")], [])
+            err=f"the {schema_type} analyser gave no name and no error")], [])
 
     # Stage E
     # An edit reads the latest version (one call): its format must be the same, the text must not be
@@ -173,7 +149,7 @@ def _validate(request: ValidationRequest, sr: SchemaRegistryClient, config: Vali
                 if latest.schema_type != schema_type:
                     return build_result([messages.FORMAT_CHANGED.format(
                         name=name, registered=latest.schema_type, requested=schema_type)], [])
-                found = sr.registered_version(name, request.schema, schema_type, resolution.resolved)
+                found = sr.registered_version(name, request.schema, schema_type)
                 if found is not None and found != latest.version:
                     # The registry would return the older version's id and register nothing.
                     return build_result([messages.SCHEMA_IS_OLDER_VERSION.format(
@@ -183,29 +159,20 @@ def _validate(request: ValidationRequest, sr: SchemaRegistryClient, config: Vali
             if level != request.compatibility:
                 level_warning = messages.LEVEL_WARNING.format(
                     sr_level=level, compatibility=request.compatibility)
-                if latest is not None:
-                    # "Unchanged" also needs the same reference names on the same subjects at the same
-                    # versions as the rows; the lookup uses the rows' references.
-                    registered = [(r.name, r.subject, r.version) for r in latest.references]
-                    requested = [(r.name, r.subject, r.version) for r in resolution.resolved]
-                    if set(registered) == set(requested) and registered != requested:
-                        # The registry's lookup is order-sensitive: a reordered save would register a new version.
-                        return build_result([messages.LEVEL_REFERENCE_ORDER.format(
-                            order=", ".join(f"{s} v{v}" for _, s, v in registered))], [])
-                    if set(registered) != set(requested) or found is None:
-                        return build_result([messages.LEVEL_AND_SCHEMA_CHANGED.format(
-                            sr_level=level, compatibility=request.compatibility)], [])
+                if latest is not None and found is None:
+                    return build_result([messages.LEVEL_AND_SCHEMA_CHANGED.format(
+                        sr_level=level, compatibility=request.compatibility)], [])
             elif latest is not None and found == latest.version:
                 unchanged_warning = messages.SCHEMA_UNCHANGED.format(n=latest.version, name=name)
         except _SR_FAILURES as err:
             return build_result([_sr_failure(err)], [])
     try:
-        verdict = sr.check_compatibility(name, request.schema, schema_type, tuple(resolution.resolved))
+        verdict = sr.check_compatibility(name, request.schema, schema_type)
     except _SR_FAILURES as err:
         return build_result([_sr_failure(err)], [])
-    e.extend(_verdict_errors(verdict, request.compatibility))
-    if e:
-        return build_result(e, [])
+    incompatible = _verdict_errors(verdict, request.compatibility)
+    if incompatible:
+        return build_result(incompatible, [])
 
     # E5: the subject (or the registry) must accept new versions.
     try:
@@ -217,8 +184,6 @@ def _validate(request: ValidationRequest, sr: SchemaRegistryClient, config: Vali
 
     # Warnings
     warnings: list[str] = list(analysis.warnings)
-    if resolution.resolved:
-        warnings.append(pinned_warning(resolution.resolved, resolution.latest))
     if level_warning is not None:
         warnings.append(level_warning)
     if unchanged_warning is not None:

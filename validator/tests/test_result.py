@@ -1,4 +1,4 @@
-from schema_validator.models import ValidationResult, proto_import_path
+from schema_validator.models import ValidationResult
 from schema_validator.result import build_result
 
 
@@ -16,7 +16,3 @@ def test_errors_win_and_hide_warnings():
 
 def test_duplicate_errors_are_reported_once():
     assert build_result(["e1", "e1"], []).message == "e1"
-
-
-def test_proto_import_path():
-    assert proto_import_path("com.acme.Address") == "com/acme/Address.proto"
